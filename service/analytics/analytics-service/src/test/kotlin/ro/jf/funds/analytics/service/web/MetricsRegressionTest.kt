@@ -67,7 +67,28 @@ class MetricsRegressionTest {
 
     private val from = LocalDateTime.parse("2024-01-01T00:00:00")
     private val to = LocalDateTime.parse("2024-04-01T00:00:00")
-    private val groupings = listOf(null) + GroupingCriteria.entries
+
+    private val walletFilters: Map<String, ReportFilterTO> = mapOf(
+        "NONE" to ReportFilterTO(),
+        "fund1" to ReportFilterTO(fundIds = listOf(fund1)),
+        "fund2" to ReportFilterTO(fundIds = listOf(fund2)),
+        "account1" to ReportFilterTO(accountIds = listOf(account1)),
+        "account2" to ReportFilterTO(accountIds = listOf(account2)),
+        "eur" to ReportFilterTO(units = listOf(eur)),
+        "ron" to ReportFilterTO(units = listOf(Currency.RON)),
+        "food" to ReportFilterTO(categories = listOf(Category("food"))),
+        "travel" to ReportFilterTO(categories = listOf(Category("travel"))),
+    )
+
+    private val investmentFilters: Map<String, ReportFilterTO> = mapOf(
+        "NONE" to ReportFilterTO(),
+        "fund1" to ReportFilterTO(fundIds = listOf(fund1)),
+        "fund2" to ReportFilterTO(fundIds = listOf(fund2)),
+        "account1" to ReportFilterTO(accountIds = listOf(account1)),
+        "account2" to ReportFilterTO(accountIds = listOf(account2)),
+        "etf" to ReportFilterTO(categories = listOf(Category("etf"))),
+        "etf2" to ReportFilterTO(categories = listOf(Category("etf2"))),
+    )
 
     private val conversionServiceConfig = MapApplicationConfig(
         "integration.conversion-service.base-url" to "http://localhost:0",
@@ -146,20 +167,20 @@ class MetricsRegressionTest {
     }
 
     @Test
-    fun `given wallet records - when requesting balance and net change metrics across groupings - then values match the frozen legacy parity expectations`(): Unit = testApplication {
+    fun `given wallet records - when requesting balance and net change metrics across filters - then values match the frozen legacy parity expectations`(): Unit = testApplication {
         configureEnvironment({ testModule() }, dbConfig, kafkaConfig, conversionServiceConfig)
         seedWalletRecords(walletBalanceUser)
         seedWalletRecords(walletNetChangeUser)
         val client = createJsonHttpClient()
 
-        for (groupBy in groupings) {
-            assertGolden(client, "balance", walletBalanceUser, listOf(MetricTO.BALANCE), Currency.RON, groupBy)
-            assertGolden(client, "netChange", walletNetChangeUser, listOf(MetricTO.NET_CHANGE), Currency.RON, groupBy)
+        for ((filterKey, filter) in walletFilters) {
+            assertGolden(client, "balance", walletBalanceUser, listOf(MetricTO.BALANCE), Currency.RON, filterKey, filter)
+            assertGolden(client, "netChange", walletNetChangeUser, listOf(MetricTO.NET_CHANGE), Currency.RON, filterKey, filter)
         }
     }
 
     @Test
-    fun `given multi-currency investments - when requesting performance and interest rate metrics across groupings - then values match the frozen legacy parity expectations`(): Unit = testApplication {
+    fun `given multi-currency investments - when requesting performance and interest rate metrics across filters - then values match the frozen legacy parity expectations`(): Unit = testApplication {
         configureEnvironment({ testModule() }, dbConfig, kafkaConfig, conversionServiceConfig)
         seedInvestmentRecords(performanceUser)
         seedInvestmentRecords(interestUser)
@@ -174,9 +195,9 @@ class MetricsRegressionTest {
         )
         val interestMetrics = listOf(MetricTO.TOTAL_INTEREST_RATE, MetricTO.CURRENT_INTEREST_RATE)
 
-        for (groupBy in groupings) {
-            assertGolden(client, "performance", performanceUser, performanceMetrics, Currency.RON, groupBy)
-            assertGolden(client, "interestRate", interestUser, interestMetrics, eur, groupBy)
+        for ((filterKey, filter) in investmentFilters) {
+            assertGolden(client, "performance", performanceUser, performanceMetrics, Currency.RON, filterKey, filter)
+            assertGolden(client, "interestRate", interestUser, interestMetrics, eur, filterKey, filter)
         }
     }
 
@@ -186,7 +207,8 @@ class MetricsRegressionTest {
         userId: Uuid,
         metrics: List<MetricTO>,
         targetCurrency: Currency,
-        groupBy: GroupingCriteria?,
+        filterKey: String,
+        filter: ReportFilterTO,
     ) {
         val response = client.post("/funds-api/analytics/v1/metrics") {
             contentType(ContentType.Application.Json)
@@ -195,7 +217,7 @@ class MetricsRegressionTest {
                 MetricsReportRequestTO(
                     interval = ReportIntervalTO(granularity = TimeGranularity.MONTHLY, from = from, to = to),
                     targetCurrency = targetCurrency,
-                    queries = metrics.map { MetricQueryTO(id = it.name, metric = it, grouping = groupBy) },
+                    queries = metrics.map { MetricQueryTO(id = it.name, metric = it, filter = filter) },
                 )
             )
         }
@@ -206,23 +228,20 @@ class MetricsRegressionTest {
             LocalDateTime.parse("2024-02-01T00:00:00"),
             LocalDateTime.parse("2024-03-01T00:00:00"),
         )
-        val prefix = "$scenario|${groupBy ?: "NONE"}|"
-        val expectedByKey = GOLDEN.lines().filter { it.startsWith(prefix) }.associate { line ->
+        val prefix = "$scenario|$filterKey|"
+        val expectedByMetric = GOLDEN.lines().filter { it.startsWith(prefix) }.associate { line ->
             val parts = line.split("|")
-            "${parts[2]}|${parts[3]}" to parts[4].split(",").map { BigDecimal.parseString(it) }
+            parts[2] to parts[3].split(",").map { BigDecimal.parseString(it) }
         }
-        val actualByKey = report.series.flatMap { series ->
-            series.groups.map { group -> Triple(series.metric, group.groupKey, group.values) }
-        }
-        assertThat(actualByKey.map { (metric, groupKey, _) -> "$metric|$groupKey" })
-            .describedAs("series and groups for scenario %s groupBy %s", scenario, groupBy)
-            .containsExactlyInAnyOrderElementsOf(expectedByKey.keys)
-        actualByKey.forEach { (metric, groupKey, values) ->
-            val expected = expectedByKey.getValue("$metric|$groupKey")
-            assertThat(values).describedAs("bucket count for %s|%s", metric, groupKey).hasSameSizeAs(expected)
-            values.zip(expected).forEachIndexed { bucketIndex, (actualValue, expectedValue) ->
-                val description = "metric %s group %s bucket %s groupBy %s".format(metric, groupKey, bucketIndex, groupBy)
-                if (metric.unit == MetricUnitTypeTO.PERCENTAGE) {
+        assertThat(report.series.map { it.metric.name })
+            .describedAs("series for scenario %s filter %s", scenario, filterKey)
+            .containsExactlyInAnyOrderElementsOf(expectedByMetric.keys)
+        report.series.forEach { series ->
+            val expected = expectedByMetric.getValue(series.metric.name)
+            assertThat(series.values).describedAs("bucket count for %s|%s", series.metric, filterKey).hasSameSizeAs(expected)
+            series.values.zip(expected).forEachIndexed { bucketIndex, (actualValue, expectedValue) ->
+                val description = "metric %s bucket %s filter %s".format(series.metric, bucketIndex, filterKey)
+                if (series.unit == MetricUnitTypeTO.PERCENTAGE) {
                     // XIRR bisection sums cash flows in DB read order, so results drift in the
                     // 4th decimal across runs — compare within a tight relative tolerance
                     val expectedDouble = expectedValue.doubleValue(false)
@@ -293,99 +312,83 @@ class MetricsRegressionTest {
     }
 
     companion object {
+        // values frozen from the pre-filter (grouped) implementation: each filter scenario mirrors
+        // the corresponding group's series, with groups that had no data becoming all-zero series
         private val GOLDEN = """
-            balance|NONE|BALANCE|UNGROUPED|1000,1365,1350
-            netChange|NONE|NET_CHANGE|UNGROUPED|350,-30,200
-            balance|FINANCIAL_UNIT|BALANCE|EUR|500,765,780
-            balance|FINANCIAL_UNIT|BALANCE|RON|500,600,570
-            netChange|FINANCIAL_UNIT|NET_CHANGE|EUR|250,0,0
-            netChange|FINANCIAL_UNIT|NET_CHANGE|RON|100,-30,200
-            balance|ACCOUNT|BALANCE|cccccccc-cccc-cccc-cccc-cccccccccccc|500,600,570
-            balance|ACCOUNT|BALANCE|dddddddd-dddd-dddd-dddd-dddddddddddd|500,765,780
-            netChange|ACCOUNT|NET_CHANGE|cccccccc-cccc-cccc-cccc-cccccccccccc|100,-30,200
-            netChange|ACCOUNT|NET_CHANGE|dddddddd-dddd-dddd-dddd-dddddddddddd|250,0,0
-            balance|FUND|BALANCE|aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa|500,600,570
-            balance|FUND|BALANCE|bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb|500,765,780
-            netChange|FUND|NET_CHANGE|aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa|100,-30,0
-            netChange|FUND|NET_CHANGE|bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb|250,0,200
-            balance|CATEGORY|BALANCE|UNCATEGORIZED|0,0,-30
-            balance|CATEGORY|BALANCE|food|500,600,600
-            balance|CATEGORY|BALANCE|travel|500,765,780
-            netChange|CATEGORY|NET_CHANGE|UNCATEGORIZED|0,-30,0
-            netChange|CATEGORY|NET_CHANGE|food|100,0,200
-            netChange|CATEGORY|NET_CHANGE|travel|250,0,0
-            performance|NONE|TOTAL_INVESTMENT|UNGROUPED|6900,6900,6900
-            performance|NONE|CURRENT_INVESTMENT|UNGROUPED|2000,0,0
-            performance|NONE|TOTAL_INSTRUMENT_VALUE|UNGROUPED|7700,6880,7060
-            performance|NONE|CURRENCY_VALUE|UNGROUPED|-7000,-5570,-5640
-            performance|NONE|TOTAL_PROFIT|UNGROUPED|800,-20,160
-            performance|NONE|CURRENT_PROFIT|UNGROUPED|800,-820,180
-            interestRate|NONE|TOTAL_INTEREST_RATE|UNGROUPED|25.0474214553834,-4.77944471359254,-0.97848260879516
-            interestRate|NONE|CURRENT_INTEREST_RATE|UNGROUPED|0,-75.68003826141358,26.7954635620118
-            performance|FINANCIAL_UNIT|TOTAL_INVESTMENT|SXR8|4900,4900,4900
-            performance|FINANCIAL_UNIT|TOTAL_INVESTMENT|VT|2000,2000,2000
-            performance|FINANCIAL_UNIT|CURRENT_INVESTMENT|VT|2000,0,0
-            performance|FINANCIAL_UNIT|TOTAL_INSTRUMENT_VALUE|SXR8|5500,4480,4560
-            performance|FINANCIAL_UNIT|TOTAL_INSTRUMENT_VALUE|VT|2200,2400,2500
-            performance|FINANCIAL_UNIT|CURRENCY_VALUE|EUR|-5000,-3570,-3640
-            performance|FINANCIAL_UNIT|CURRENCY_VALUE|RON|-2000,-2000,-2000
-            performance|FINANCIAL_UNIT|TOTAL_PROFIT|SXR8|600,-420,-340
-            performance|FINANCIAL_UNIT|TOTAL_PROFIT|VT|200,400,500
-            performance|FINANCIAL_UNIT|CURRENT_PROFIT|SXR8|600,-1020,80
-            performance|FINANCIAL_UNIT|CURRENT_PROFIT|VT|200,200,100
-            interestRate|FINANCIAL_UNIT|TOTAL_INTEREST_RATE|EUR|0,0,0
-            interestRate|FINANCIAL_UNIT|TOTAL_INTEREST_RATE|RON|0,0,0
-            interestRate|FINANCIAL_UNIT|TOTAL_INTEREST_RATE|SXR8|0,0,0
-            interestRate|FINANCIAL_UNIT|TOTAL_INTEREST_RATE|VT|0,0,0
-            interestRate|FINANCIAL_UNIT|CURRENT_INTEREST_RATE|EUR|0,0,0
-            interestRate|FINANCIAL_UNIT|CURRENT_INTEREST_RATE|RON|0,0,0
-            interestRate|FINANCIAL_UNIT|CURRENT_INTEREST_RATE|SXR8|0,-91.0966130065918,24.9655151367188
-            interestRate|FINANCIAL_UNIT|CURRENT_INTEREST_RATE|VT|0,117.5968933105468,30.3569030761718
-            performance|ACCOUNT|TOTAL_INVESTMENT|cccccccc-cccc-cccc-cccc-cccccccccccc|4900,4900,4900
-            performance|ACCOUNT|TOTAL_INVESTMENT|dddddddd-dddd-dddd-dddd-dddddddddddd|2000,2000,2000
-            performance|ACCOUNT|CURRENT_INVESTMENT|dddddddd-dddd-dddd-dddd-dddddddddddd|2000,0,0
-            performance|ACCOUNT|TOTAL_INSTRUMENT_VALUE|cccccccc-cccc-cccc-cccc-cccccccccccc|5500,4480,4560
-            performance|ACCOUNT|TOTAL_INSTRUMENT_VALUE|dddddddd-dddd-dddd-dddd-dddddddddddd|2200,2400,2500
-            performance|ACCOUNT|CURRENCY_VALUE|cccccccc-cccc-cccc-cccc-cccccccccccc|-5000,-3570,-3640
-            performance|ACCOUNT|CURRENCY_VALUE|dddddddd-dddd-dddd-dddd-dddddddddddd|-2000,-2000,-2000
-            performance|ACCOUNT|TOTAL_PROFIT|cccccccc-cccc-cccc-cccc-cccccccccccc|600,-420,-340
-            performance|ACCOUNT|TOTAL_PROFIT|dddddddd-dddd-dddd-dddd-dddddddddddd|200,400,500
-            performance|ACCOUNT|CURRENT_PROFIT|cccccccc-cccc-cccc-cccc-cccccccccccc|600,-1020,80
-            performance|ACCOUNT|CURRENT_PROFIT|dddddddd-dddd-dddd-dddd-dddddddddddd|200,200,100
-            interestRate|ACCOUNT|TOTAL_INTEREST_RATE|cccccccc-cccc-cccc-cccc-cccccccccccc|17.6546335220336,-15.09058763504028,-11.54724676132202
-            interestRate|ACCOUNT|TOTAL_INTEREST_RATE|dddddddd-dddd-dddd-dddd-dddddddddddd|0,569.5907592773438,203.7640380859375
-            interestRate|ACCOUNT|CURRENT_INTEREST_RATE|cccccccc-cccc-cccc-cccc-cccccccccccc|0,-91.0966130065918,24.9655151367188
-            interestRate|ACCOUNT|CURRENT_INTEREST_RATE|dddddddd-dddd-dddd-dddd-dddddddddddd|0,117.5968933105468,30.3569030761718
-            performance|FUND|TOTAL_INVESTMENT|aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa|4900,4900,4900
-            performance|FUND|TOTAL_INVESTMENT|bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb|2000,2000,2000
-            performance|FUND|CURRENT_INVESTMENT|bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb|2000,0,0
-            performance|FUND|TOTAL_INSTRUMENT_VALUE|aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa|5500,4480,4560
-            performance|FUND|TOTAL_INSTRUMENT_VALUE|bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb|2200,2400,2500
-            performance|FUND|CURRENCY_VALUE|aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa|-5000,-3570,-3640
-            performance|FUND|CURRENCY_VALUE|bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb|-2000,-2000,-2000
-            performance|FUND|TOTAL_PROFIT|aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa|600,-420,-340
-            performance|FUND|TOTAL_PROFIT|bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb|200,400,500
-            performance|FUND|CURRENT_PROFIT|aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa|600,-1020,80
-            performance|FUND|CURRENT_PROFIT|bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb|200,200,100
-            interestRate|FUND|TOTAL_INTEREST_RATE|aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa|17.6546335220336,-15.09058763504028,-11.54724676132202
-            interestRate|FUND|TOTAL_INTEREST_RATE|bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb|0,569.5907592773438,203.7640380859375
-            interestRate|FUND|CURRENT_INTEREST_RATE|aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa|0,-91.0966130065918,24.9655151367188
-            interestRate|FUND|CURRENT_INTEREST_RATE|bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb|0,117.5968933105468,30.3569030761718
-            performance|CATEGORY|TOTAL_INVESTMENT|etf|4900,4900,4900
-            performance|CATEGORY|TOTAL_INVESTMENT|etf2|2000,2000,2000
-            performance|CATEGORY|CURRENT_INVESTMENT|etf2|2000,0,0
-            performance|CATEGORY|TOTAL_INSTRUMENT_VALUE|etf|5500,4480,4560
-            performance|CATEGORY|TOTAL_INSTRUMENT_VALUE|etf2|2200,2400,2500
-            performance|CATEGORY|CURRENCY_VALUE|etf|-5000,-3570,-3640
-            performance|CATEGORY|CURRENCY_VALUE|etf2|-2000,-2000,-2000
-            performance|CATEGORY|TOTAL_PROFIT|etf|600,-420,-340
-            performance|CATEGORY|TOTAL_PROFIT|etf2|200,400,500
-            performance|CATEGORY|CURRENT_PROFIT|etf|600,-1020,80
-            performance|CATEGORY|CURRENT_PROFIT|etf2|200,200,100
-            interestRate|CATEGORY|TOTAL_INTEREST_RATE|etf|17.6546335220336,-15.09058763504028,-11.54724676132202
-            interestRate|CATEGORY|TOTAL_INTEREST_RATE|etf2|0,569.5907592773438,203.7640380859375
-            interestRate|CATEGORY|CURRENT_INTEREST_RATE|etf|0,-91.0966130065918,24.9655151367188
-            interestRate|CATEGORY|CURRENT_INTEREST_RATE|etf2|0,117.5968933105468,30.3569030761718
+            balance|NONE|BALANCE|1000,1365,1350
+            balance|fund1|BALANCE|500,600,570
+            balance|fund2|BALANCE|500,765,780
+            balance|account1|BALANCE|500,600,570
+            balance|account2|BALANCE|500,765,780
+            balance|eur|BALANCE|500,765,780
+            balance|ron|BALANCE|500,600,570
+            balance|food|BALANCE|500,600,600
+            balance|travel|BALANCE|500,765,780
+            netChange|NONE|NET_CHANGE|350,-30,200
+            netChange|fund1|NET_CHANGE|100,-30,0
+            netChange|fund2|NET_CHANGE|250,0,200
+            netChange|account1|NET_CHANGE|100,-30,200
+            netChange|account2|NET_CHANGE|250,0,0
+            netChange|eur|NET_CHANGE|250,0,0
+            netChange|ron|NET_CHANGE|100,-30,200
+            netChange|food|NET_CHANGE|100,0,200
+            netChange|travel|NET_CHANGE|250,0,0
+            performance|NONE|TOTAL_INVESTMENT|6900,6900,6900
+            performance|NONE|CURRENT_INVESTMENT|2000,0,0
+            performance|NONE|TOTAL_INSTRUMENT_VALUE|7700,6880,7060
+            performance|NONE|CURRENCY_VALUE|-7000,-5570,-5640
+            performance|NONE|TOTAL_PROFIT|800,-20,160
+            performance|NONE|CURRENT_PROFIT|800,-820,180
+            performance|fund1|TOTAL_INVESTMENT|4900,4900,4900
+            performance|fund1|CURRENT_INVESTMENT|0,0,0
+            performance|fund1|TOTAL_INSTRUMENT_VALUE|5500,4480,4560
+            performance|fund1|CURRENCY_VALUE|-5000,-3570,-3640
+            performance|fund1|TOTAL_PROFIT|600,-420,-340
+            performance|fund1|CURRENT_PROFIT|600,-1020,80
+            performance|fund2|TOTAL_INVESTMENT|2000,2000,2000
+            performance|fund2|CURRENT_INVESTMENT|2000,0,0
+            performance|fund2|TOTAL_INSTRUMENT_VALUE|2200,2400,2500
+            performance|fund2|CURRENCY_VALUE|-2000,-2000,-2000
+            performance|fund2|TOTAL_PROFIT|200,400,500
+            performance|fund2|CURRENT_PROFIT|200,200,100
+            performance|account1|TOTAL_INVESTMENT|4900,4900,4900
+            performance|account1|CURRENT_INVESTMENT|0,0,0
+            performance|account1|TOTAL_INSTRUMENT_VALUE|5500,4480,4560
+            performance|account1|CURRENCY_VALUE|-5000,-3570,-3640
+            performance|account1|TOTAL_PROFIT|600,-420,-340
+            performance|account1|CURRENT_PROFIT|600,-1020,80
+            performance|account2|TOTAL_INVESTMENT|2000,2000,2000
+            performance|account2|CURRENT_INVESTMENT|2000,0,0
+            performance|account2|TOTAL_INSTRUMENT_VALUE|2200,2400,2500
+            performance|account2|CURRENCY_VALUE|-2000,-2000,-2000
+            performance|account2|TOTAL_PROFIT|200,400,500
+            performance|account2|CURRENT_PROFIT|200,200,100
+            performance|etf|TOTAL_INVESTMENT|4900,4900,4900
+            performance|etf|CURRENT_INVESTMENT|0,0,0
+            performance|etf|TOTAL_INSTRUMENT_VALUE|5500,4480,4560
+            performance|etf|CURRENCY_VALUE|-5000,-3570,-3640
+            performance|etf|TOTAL_PROFIT|600,-420,-340
+            performance|etf|CURRENT_PROFIT|600,-1020,80
+            performance|etf2|TOTAL_INVESTMENT|2000,2000,2000
+            performance|etf2|CURRENT_INVESTMENT|2000,0,0
+            performance|etf2|TOTAL_INSTRUMENT_VALUE|2200,2400,2500
+            performance|etf2|CURRENCY_VALUE|-2000,-2000,-2000
+            performance|etf2|TOTAL_PROFIT|200,400,500
+            performance|etf2|CURRENT_PROFIT|200,200,100
+            interestRate|NONE|TOTAL_INTEREST_RATE|25.0474214553834,-4.77944471359254,-0.97848260879516
+            interestRate|NONE|CURRENT_INTEREST_RATE|0,-75.68003826141358,26.7954635620118
+            interestRate|fund1|TOTAL_INTEREST_RATE|17.6546335220336,-15.09058763504028,-11.54724676132202
+            interestRate|fund1|CURRENT_INTEREST_RATE|0,-91.0966130065918,24.9655151367188
+            interestRate|fund2|TOTAL_INTEREST_RATE|0,569.5907592773438,203.7640380859375
+            interestRate|fund2|CURRENT_INTEREST_RATE|0,117.5968933105468,30.3569030761718
+            interestRate|account1|TOTAL_INTEREST_RATE|17.6546335220336,-15.09058763504028,-11.54724676132202
+            interestRate|account1|CURRENT_INTEREST_RATE|0,-91.0966130065918,24.9655151367188
+            interestRate|account2|TOTAL_INTEREST_RATE|0,569.5907592773438,203.7640380859375
+            interestRate|account2|CURRENT_INTEREST_RATE|0,117.5968933105468,30.3569030761718
+            interestRate|etf|TOTAL_INTEREST_RATE|17.6546335220336,-15.09058763504028,-11.54724676132202
+            interestRate|etf|CURRENT_INTEREST_RATE|0,-91.0966130065918,24.9655151367188
+            interestRate|etf2|TOTAL_INTEREST_RATE|0,569.5907592773438,203.7640380859375
+            interestRate|etf2|CURRENT_INTEREST_RATE|0,117.5968933105468,30.3569030761718
         """.trimIndent()
     }
 }

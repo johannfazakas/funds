@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { GroupBy, MetricInfo, MetricsReport, listMetrics, streamMetricsReport } from '../api/analyticsApi';
+import { MetricInfo, MetricsReport, listMetrics, streamMetricsReport } from '../api/analyticsApi';
 import { Dashboard, DashboardQuery, getDashboard, toMetricQuery, updateDashboardChart } from '../api/dashboardApi';
 import { Account, listAccounts } from '../api/accountApi';
+import { Category, listCategories } from '../api/categoryApi';
 import { Fund, listFunds } from '../api/fundApi';
+import ChartSettingsBar, { ChartSettings } from '../components/ChartSettingsBar';
 import MetricQueryEditor, { QueryState } from '../components/MetricQueryEditor';
 import MultiSeriesChart from '../components/MultiSeriesChart';
 import {
@@ -13,7 +15,6 @@ import {
     emptyStreamReport,
     mergeStreamValue,
     metricLabel,
-    groupByOptions,
     queryHue,
     useIsDarkTheme,
 } from '../lib/chartAssembly';
@@ -39,8 +40,9 @@ function toQueryView(query: QueryState): ChartQueryView {
         id: query.id,
         label: query.label,
         metric: query.metric,
-        grouping: query.groupBy !== 'NONE' ? query.groupBy as GroupBy : null,
         fundIds: query.fundIds,
+        accountIds: query.accountIds,
+        categories: query.categories,
         unitValues: query.units.map(key => key.split(':')[1]),
         visible: query.visible,
     };
@@ -55,9 +57,10 @@ function toDashboardQuery(query: QueryState): DashboardQuery {
         id: query.id,
         label: query.label,
         metric: query.metric,
-        grouping: query.groupBy !== 'NONE' ? query.groupBy as GroupBy : undefined,
         filter: {
             fundIds: query.fundIds.length > 0 ? query.fundIds : undefined,
+            accountIds: query.accountIds.length > 0 ? query.accountIds : undefined,
+            categories: query.categories.length > 0 ? query.categories : undefined,
             units: units.length > 0 ? units : undefined,
         },
     };
@@ -75,10 +78,13 @@ function DashboardChartEditPage({ userId }: DashboardChartEditPageProps) {
 
     const [name, setName] = useState('');
     const [queries, setQueries] = useState<QueryState[] | null>(null);
+    const [settings, setSettings] = useState<ChartSettings | null>(null);
+    const [currencies, setCurrencies] = useState<string[]>([]);
 
     const [metrics, setMetrics] = useState<MetricInfo[]>([]);
     const [funds, setFunds] = useState<Fund[]>([]);
     const [accounts, setAccounts] = useState<Account[]>([]);
+    const [categories, setCategories] = useState<Category[]>([]);
     const [unitGroups, setUnitGroups] = useState<MultiSelectGroup[]>([]);
 
     const [report, setReport] = useState<MetricsReport | null>(null);
@@ -88,8 +94,8 @@ function DashboardChartEditPage({ userId }: DashboardChartEditPageProps) {
 
     useEffect(() => {
         if (!dashboardId || !chartId) return;
-        Promise.all([getDashboard(userId, dashboardId), listFunds(userId), listAccounts(userId)])
-            .then(([loadedDashboard, fundsResult, accountsResult]) => {
+        Promise.all([getDashboard(userId, dashboardId), listFunds(userId), listAccounts(userId), listCategories(userId)])
+            .then(([loadedDashboard, fundsResult, accountsResult, categoriesResult]) => {
                 const chart = loadedDashboard.charts.find(c => c.id === chartId);
                 if (!chart) {
                     setLoadError('Chart not found on this dashboard');
@@ -98,22 +104,35 @@ function DashboardChartEditPage({ userId }: DashboardChartEditPageProps) {
                 setDashboard(loadedDashboard);
                 setFunds(fundsResult.items);
                 setAccounts(accountsResult.items);
-                setUnitGroups(buildUnitOptions(accountsResult.items).unitGroups);
+                setCategories(categoriesResult);
+                const options = buildUnitOptions(accountsResult.items);
+                setUnitGroups(options.unitGroups);
+                setCurrencies(options.currencies);
                 setName(chart.name);
+                const { fromDate, toDate } = resolveLookbackDates(loadedDashboard.defaultLookback);
+                setSettings({
+                    granularity: loadedDashboard.defaultGranularity,
+                    fromDate,
+                    toDate,
+                    targetCurrency: loadedDashboard.defaultTargetCurrency,
+                });
                 const fundName = (id: string) => fundsResult.items.find(f => f.id === id)?.name ?? id;
+                const accountName = (id: string) => accountsResult.items.find(a => a.id === id)?.name ?? id;
+                const categoryName = (id: string) => categoriesResult.find(c => c.id === id)?.name ?? id;
                 setQueries(chart.queries.map(query => {
                     const state: QueryState = {
                         id: query.id,
                         label: query.label,
                         labelTouched: true,
                         metric: query.metric,
-                        groupBy: query.grouping ?? 'NONE',
                         fundIds: query.filter?.fundIds ?? [],
+                        accountIds: query.filter?.accountIds ?? [],
+                        categories: query.filter?.categories ?? [],
                         units: query.filter?.units?.map(u => `${u.type}:${u.value}`) ?? [],
                         visible: true,
                         collapsed: true,
                     };
-                    return { ...state, labelTouched: query.label !== autoQueryLabel(toQueryView(state), fundName) };
+                    return { ...state, labelTouched: query.label !== autoQueryLabel(toQueryView(state), fundName, accountName, categoryName) };
                 }));
             })
             .catch(err => setLoadError(err instanceof Error ? err.message : 'Failed to load chart'));
@@ -123,22 +142,22 @@ function DashboardChartEditPage({ userId }: DashboardChartEditPageProps) {
     const metricUnit = (metricName: string) => metrics.find(m => m.metric === metricName)?.unit ?? 'CURRENCY';
 
     const refreshPreview = (previewQueries: QueryState[] | null = queries) => {
-        if (!dashboard || !previewQueries || previewQueries.length === 0) return;
+        if (!settings || !previewQueries || previewQueries.length === 0) return;
+        if (settings.fromDate >= settings.toDate || !settings.targetCurrency) return;
         abortRef.current?.abort();
         const controller = new AbortController();
         abortRef.current = controller;
         setPreviewLoading(true);
         setPreviewError(null);
         setReport(null);
-        const { fromDate, toDate } = resolveLookbackDates(dashboard.defaultLookback);
         let current: MetricsReport | null = null;
         streamMetricsReport(userId, {
             interval: {
-                granularity: dashboard.defaultGranularity,
-                from: `${fromDate}T00:00:00`,
-                to: `${toDate}T00:00:00`,
+                granularity: settings.granularity,
+                from: `${settings.fromDate}T00:00:00`,
+                to: `${settings.toDate}T00:00:00`,
             },
-            targetCurrency: dashboard.defaultTargetCurrency,
+            targetCurrency: settings.targetCurrency,
             queries: previewQueries.map(q => toMetricQuery(toDashboardQuery(q))),
         }, {
             onBuckets: (buckets) => {
@@ -146,7 +165,7 @@ function DashboardChartEditPage({ userId }: DashboardChartEditPageProps) {
                     buckets,
                     previewQueries.map(toQueryView),
                     metricUnit,
-                    dashboard.defaultTargetCurrency,
+                    settings.targetCurrency,
                 );
                 setReport(current);
                 setPreviewLoading(false);
@@ -173,17 +192,23 @@ function DashboardChartEditPage({ userId }: DashboardChartEditPageProps) {
 
     const previewInitialized = useRef(false);
     useEffect(() => {
-        if (!previewInitialized.current && dashboard && queries && metrics.length > 0) {
+        if (!previewInitialized.current && settings && queries && metrics.length > 0) {
             previewInitialized.current = true;
             refreshPreview(queries);
         }
-    }, [dashboard, queries, metrics]);
+    }, [settings, queries, metrics]);
+
+    useEffect(() => {
+        if (previewInitialized.current) refreshPreview();
+    }, [settings?.granularity, settings?.fromDate, settings?.toDate, settings?.targetCurrency]);
 
     const fundName = (id: string) => funds.find(f => f.id === id)?.name ?? id;
+    const accountName = (id: string) => accounts.find(a => a.id === id)?.name ?? id;
+    const categoryName = (id: string) => categories.find(c => c.id === id)?.name ?? id;
 
     const withAutoLabel = (query: QueryState): QueryState => (query.labelTouched
         ? query
-        : { ...query, label: autoQueryLabel(toQueryView(query), fundName) });
+        : { ...query, label: autoQueryLabel(toQueryView(query), fundName, accountName, categoryName) });
 
     const updateQuery = (updated: QueryState) => {
         const next = withAutoLabel(updated);
@@ -196,8 +221,9 @@ function DashboardChartEditPage({ userId }: DashboardChartEditPageProps) {
             label: metricLabel('BALANCE'),
             labelTouched: false,
             metric: 'BALANCE',
-            groupBy: 'NONE',
             fundIds: [],
+            accountIds: [],
+            categories: [],
             units: [],
             visible: true,
             collapsed: false,
@@ -254,7 +280,7 @@ function DashboardChartEditPage({ userId }: DashboardChartEditPageProps) {
     if (loadError) {
         return <div className="p-4 text-destructive bg-destructive/10 rounded-md">{loadError}</div>;
     }
-    if (!dashboard || !queries) {
+    if (!dashboard || !queries || !settings) {
         return (
             <div className="flex justify-center p-8">
                 <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
@@ -262,8 +288,10 @@ function DashboardChartEditPage({ userId }: DashboardChartEditPageProps) {
         );
     }
 
-    const chartModel = report ? buildChartModel(report, queries.map(toQueryView), funds, accounts, darkTheme) : null;
+    const chartModel = report ? buildChartModel(report, queries.map(toQueryView), darkTheme) : null;
     const fundOptions: MultiSelectOption[] = funds.map(f => ({ value: f.id, label: f.name }));
+    const accountOptions: MultiSelectOption[] = accounts.map(a => ({ value: a.id, label: a.name }));
+    const categoryOptions: MultiSelectOption[] = categories.map(c => ({ value: c.id, label: c.name }));
 
     return (
         <div>
@@ -291,13 +319,16 @@ function DashboardChartEditPage({ userId }: DashboardChartEditPageProps) {
                             <Label className="text-sm text-muted-foreground">Chart name</Label>
                             <Input value={name} onChange={(e) => setName(e.target.value)} className="w-[280px] h-9" />
                         </div>
-                        <Button variant="outline" size="sm" onClick={() => refreshPreview()} disabled={previewLoading}>
-                            <RefreshCw className="h-4 w-4 mr-2" />
-                            Refresh preview
-                        </Button>
                     </div>
                 </CardContent>
             </Card>
+
+            <ChartSettingsBar settings={settings} currencies={currencies} onChange={setSettings}>
+                <Button variant="outline" size="sm" onClick={() => refreshPreview()} disabled={previewLoading}>
+                    <RefreshCw className="h-4 w-4 mr-2" />
+                    Refresh preview
+                </Button>
+            </ChartSettingsBar>
 
             <Card className="mb-6">
                 <CardContent className="pt-6">
@@ -315,7 +346,7 @@ function DashboardChartEditPage({ userId }: DashboardChartEditPageProps) {
                         <MultiSeriesChart
                             data={chartModel.data}
                             lines={chartModel.lines}
-                            currency={dashboard.defaultTargetCurrency}
+                            currency={settings.targetCurrency}
                         />
                     )}
                 </CardContent>
@@ -329,8 +360,9 @@ function DashboardChartEditPage({ userId }: DashboardChartEditPageProps) {
                         color={queryHue(index, darkTheme)}
                         metricLabel={metricLabel}
                         metrics={metrics}
-                        groupByOptions={groupByOptions}
                         fundOptions={fundOptions}
+                        accountOptions={accountOptions}
+                        categoryOptions={categoryOptions}
                         unitGroups={unitGroups}
                         removable={queries.length > 1}
                         moveUpDisabled={index === 0}

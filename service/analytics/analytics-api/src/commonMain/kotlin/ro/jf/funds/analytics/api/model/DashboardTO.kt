@@ -100,7 +100,6 @@ data class DashboardQueryTO(
     val id: String,
     val label: String,
     val metric: MetricTO,
-    val grouping: GroupingCriteria? = null,
     val filter: ReportFilterTO = ReportFilterTO(),
 ) {
     init {

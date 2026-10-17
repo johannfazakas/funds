@@ -13,16 +13,12 @@ Dependents consume dependency slices as they are emitted, so buckets flow throug
 for upstream series to complete.
 
 A request carries a list of **queries**, each with a client-supplied id, a metric, and its own
-`QueryContext` (grouping + filter); interval, granularity, and target currency are request-level and shared
-by every query. A resolution node is identified by `(series, projected context)`: each query's context
-propagates unchanged down its dependency closure, and the node key projects it onto the dimensions the
-series is *effectively* sensitive to — its own declared `contextSensitivity` unioned with its dependency
-closure's; filters are set-based, so semantically equal filters compare equal by construction. Queries whose projected
-contexts collide share the node's single resolution through the existing shared-flow machinery; e.g. the
-grouping-insensitive `OPEN_POSITION_RECORDS`/`PAIRED_POSITIONS` chain runs once per distinct filter no
-matter how many groupings consume it. Every definition declares its sensitivity explicitly
-(`ContextDimension.ALL` unless it genuinely ignores a dimension) — over-declaring only duplicates work,
-under-declaring shares nodes whose outputs differ and yields wrong numbers.
+`QueryContext` (the record filter over funds, accounts, categories, and units); interval, granularity, and
+target currency are request-level and shared by every query. A resolution node is identified by
+`(series, context)`: each query's context propagates unchanged down its dependency closure, and filters are
+set-based, so semantically equal filters (ordering, duplicates, empty-vs-absent) compare equal by
+construction. Queries whose contexts collide share each node's single resolution through the shared-flow
+machinery — closures of identical-filter queries are resolved exactly once.
 
 ## Components
 
@@ -34,26 +30,26 @@ under-declaring shares nodes whose outputs differ and yields wrong numbers.
   dependencies cannot drift. Dependency access is same-bucket only; anything cross-bucket (running balances,
   accumulated positions, previous valuation) is private accumulator state inside the resolver. Instances are
   created per node via `createResolver(context)` — a `SeriesResolutionContext` bundling the shared request
-  fields (user, interval, target currency) with the node's projected `QueryContext` — so state is
-  node-confined within the request.
-- `SeriesDefinition<T>` — binds a `Series<T>` to its dependency list, its `contextSensitivity`, and its
-  resolver factory; app-scoped collaborators (repository, conversions) are constructor state on the
-  definition and reach the resolver through the outer scope.
+  fields (user, interval, target currency) with the node's filter — so state is node-confined within the
+  request.
+- `SeriesDefinition<T>` — binds a `Series<T>` to its dependency list and its resolver factory; app-scoped
+  collaborators (repository, conversions) are constructor state on the definition and reach the resolver
+  through the outer scope.
 - `SeriesRegistry` — all definitions, validated at startup: dependencies registered, graph acyclic, no
   duplicates. The registry assembly in `config/AnalyticsDependencies.kt` additionally requires every
   `Series.entries` value to have a definition (catalog completeness).
 - `MetricResolutionService` — the planner: topo-sorts each query's closure, keys node flows by
-  `(series, projected context)` so colliding nodes are wired once, drives each node's resolver over a zip of
+  `(series, context)` so colliding nodes are wired once, drives each node's resolver over a zip of
   its dependencies' flows, shares every node's flow with lazy full replay (resolve-once under fan-out,
   deadlock-free diamonds), one coroutine per node inside a per-request `coroutineScope` (first failure —
   shared node or not — cancels the whole graph, all queries included). Buckets are strictly sequential within
   a node; concurrency comes from independent branches and pipeline skew. `resolveFlow(request)` exposes the
   per-bucket event stream tagged with query ids — the SSE endpoint (`POST .../metrics/stream` in
   `MetricsApiRouting`) forwards it frame by frame as `buckets`/`value`/`complete`/`error` events;
-  `resolve(request)` collects it into a `MetricResolutionReport` keyed by query id, zero-backfilling groups
-  that first appear mid-interval.
+  `resolve(request)` collects it into a `MetricResolutionReport` keyed by query id — one scalar per query
+  per bucket.
 - Domain types (`Series`, `SeriesSlice`, `SeriesEmission`, `SeriesBucketResolver`, `QueryContext`,
-  `SeriesResolutionContext`, `MetricResolutionRequest/Report`, grouping helpers) live in
+  `SeriesResolutionContext`, `MetricResolutionRequest/Report`) live in
   `ro.jf.funds.analytics.service.domain`.
 
 ## Series graph

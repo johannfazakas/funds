@@ -1,7 +1,6 @@
 import { handleApiError } from './apiUtils';
 
 export type TimeGranularity = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY';
-export type GroupBy = 'FINANCIAL_UNIT' | 'ACCOUNT' | 'FUND' | 'CATEGORY';
 export type MetricUnit = 'CURRENCY' | 'PERCENTAGE';
 
 export interface MetricInfo {
@@ -17,13 +16,14 @@ export interface ReportInterval {
 
 export interface ReportFilter {
     fundIds?: string[];
+    accountIds?: string[];
+    categories?: string[];
     units?: { type: string; value: string }[];
 }
 
 export interface MetricQuery {
     id: string;
     metric: string;
-    grouping?: GroupBy;
     filter?: ReportFilter;
 }
 
@@ -33,17 +33,12 @@ export interface MetricsReportRequest {
     queries: MetricQuery[];
 }
 
-export interface MetricSeriesGroup {
-    groupKey: string;
-    values: string[];
-}
-
 export interface MetricSeries {
     queryId: string;
     metric: string;
     unit: MetricUnit;
     currency?: string | null;
-    groups: MetricSeriesGroup[];
+    values: string[];
 }
 
 export interface MetricsReport {
@@ -93,7 +88,7 @@ export interface MetricsStreamBuckets {
 export interface MetricsStreamValue {
     queryId: string;
     bucket: string;
-    values: Record<string, string>;
+    value: string;
 }
 
 export interface MetricsStreamHandlers {

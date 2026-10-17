@@ -1,5 +1,5 @@
 import { handleApiError } from './apiUtils';
-import { GroupBy, MetricQuery, ReportFilter, TimeGranularity } from './analyticsApi';
+import { MetricQuery, ReportFilter, TimeGranularity } from './analyticsApi';
 
 export type LookbackUnit = 'DAY' | 'WEEK' | 'MONTH' | 'YEAR';
 
@@ -12,7 +12,6 @@ export interface DashboardQuery {
     id: string;
     label: string;
     metric: string;
-    grouping?: GroupBy;
     filter?: ReportFilter;
 }
 
@@ -27,7 +26,6 @@ export function toMetricQuery(query: DashboardQuery): MetricQuery {
     return {
         id: query.id,
         metric: query.metric,
-        grouping: query.grouping,
         filter: query.filter,
     };
 }

@@ -10,8 +10,9 @@ export interface QueryState {
     label: string;
     labelTouched: boolean;
     metric: string;
-    groupBy: string;
     fundIds: string[];
+    accountIds: string[];
+    categories: string[];
     units: string[];
     visible: boolean;
     collapsed: boolean;
@@ -22,8 +23,9 @@ interface MetricQueryEditorProps {
     color: string;
     metricLabel: (name: string) => string;
     metrics: MetricInfo[];
-    groupByOptions: { value: string; label: string }[];
     fundOptions: MultiSelectOption[];
+    accountOptions: MultiSelectOption[];
+    categoryOptions: MultiSelectOption[];
     unitGroups: MultiSelectGroup[];
     removable: boolean;
     moveUpDisabled: boolean;
@@ -39,8 +41,9 @@ function MetricQueryEditor({
     color,
     metricLabel,
     metrics,
-    groupByOptions,
     fundOptions,
+    accountOptions,
+    categoryOptions,
     unitGroups,
     removable,
     moveUpDisabled,
@@ -51,11 +54,9 @@ function MetricQueryEditor({
     onMove,
 }: MetricQueryEditorProps) {
     const summaryParts = [metricLabel(query.metric)];
-    if (query.groupBy !== 'NONE') {
-        const groupLabel = groupByOptions.find(g => g.value === query.groupBy)?.label ?? query.groupBy;
-        summaryParts.push(`by ${groupLabel}`);
-    }
     if (query.fundIds.length > 0) summaryParts.push(`${query.fundIds.length} fund(s)`);
+    if (query.accountIds.length > 0) summaryParts.push(`${query.accountIds.length} account(s)`);
+    if (query.categories.length > 0) summaryParts.push(`${query.categories.length} categor${query.categories.length === 1 ? 'y' : 'ies'}`);
     if (query.units.length > 0) summaryParts.push(`${query.units.length} unit(s)`);
 
     return (
@@ -118,25 +119,32 @@ function MetricQueryEditor({
                         </Select>
                     </div>
                     <div className="flex flex-col gap-1">
-                        <label className="text-sm text-muted-foreground">Group by</label>
-                        <Select value={query.groupBy} onValueChange={(v) => onChange({ ...query, groupBy: v })}>
-                            <SelectTrigger className="w-[140px] h-9">
-                                <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                                {groupByOptions.map(g => (
-                                    <SelectItem key={g.value} value={g.value}>{g.label}</SelectItem>
-                                ))}
-                            </SelectContent>
-                        </Select>
-                    </div>
-                    <div className="flex flex-col gap-1">
                         <label className="text-sm text-muted-foreground">Funds</label>
                         <MultiSelect
                             values={query.fundIds}
                             onValuesChange={(v) => onChange({ ...query, fundIds: v })}
                             options={fundOptions}
                             placeholder="All funds"
+                            className="w-[180px]"
+                        />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                        <label className="text-sm text-muted-foreground">Accounts</label>
+                        <MultiSelect
+                            values={query.accountIds}
+                            onValuesChange={(v) => onChange({ ...query, accountIds: v })}
+                            options={accountOptions}
+                            placeholder="All accounts"
+                            className="w-[180px]"
+                        />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                        <label className="text-sm text-muted-foreground">Categories</label>
+                        <MultiSelect
+                            values={query.categories}
+                            onValuesChange={(v) => onChange({ ...query, categories: v })}
+                            options={categoryOptions}
+                            placeholder="All categories"
                             className="w-[180px]"
                         />
                     </div>

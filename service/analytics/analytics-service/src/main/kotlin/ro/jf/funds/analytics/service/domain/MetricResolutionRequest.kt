@@ -25,7 +25,6 @@ data class MetricResolutionRequest(
         userId = userId,
         interval = interval,
         targetCurrency = targetCurrency,
-        grouping = context.grouping,
         filter = context.filter,
     )
 }

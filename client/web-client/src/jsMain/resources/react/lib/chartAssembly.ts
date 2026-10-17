@@ -1,7 +1,5 @@
 import { useEffect, useState } from 'react';
-import { GroupBy, MetricsReport, MetricsStreamBuckets, MetricsStreamValue, MetricUnit, TimeGranularity } from '../api/analyticsApi';
-import { Fund } from '../api/fundApi';
-import { Account } from '../api/accountApi';
+import { MetricsReport, MetricsStreamBuckets, MetricsStreamValue, MetricUnit, TimeGranularity } from '../api/analyticsApi';
 import { ChartLine, MultiSeriesChartDataPoint } from '../components/MultiSeriesChart';
 
 const metricLabels: Record<string, string> = {
@@ -21,23 +19,11 @@ export function metricLabel(name: string): string {
     return metricLabels[name] ?? name;
 }
 
-export const groupByLabels: Record<string, string> = {
-    FINANCIAL_UNIT: 'Financial Unit',
-    ACCOUNT: 'Account',
-    FUND: 'Fund',
-    CATEGORY: 'Category',
-};
-
 export const granularityOptions: { value: TimeGranularity; label: string }[] = [
     { value: 'DAILY', label: 'Daily' },
     { value: 'WEEKLY', label: 'Weekly' },
     { value: 'MONTHLY', label: 'Monthly' },
     { value: 'YEARLY', label: 'Yearly' },
-];
-
-export const groupByOptions: { value: string; label: string }[] = [
-    { value: 'NONE', label: 'None' },
-    ...Object.entries(groupByLabels).map(([value, label]) => ({ value, label })),
 ];
 
 export const lookbackUnitOptions: { value: 'DAY' | 'WEEK' | 'MONTH' | 'YEAR'; label: string }[] = [
@@ -73,25 +59,6 @@ export function useIsDarkTheme(): boolean {
     return dark;
 }
 
-function shadeColor(hex: string, factor: number): string {
-    const channel = (offset: number) => {
-        const value = parseInt(hex.slice(offset, offset + 2), 16);
-        const shaded = factor >= 0
-            ? Math.round(value + (255 - value) * factor)
-            : Math.round(value * (1 + factor));
-        return Math.min(255, Math.max(0, shaded)).toString(16).padStart(2, '0');
-    };
-    return `#${channel(1)}${channel(3)}${channel(5)}`;
-}
-
-function groupShade(hue: string, groupIndex: number, groupCount: number): string {
-    if (groupCount <= 1) return hue;
-    // spread group lines from a darker to a lighter variant of the query hue
-    const spread = Math.min(0.75, 0.25 * (groupCount - 1));
-    const factor = -spread / 2 + (spread * groupIndex) / (groupCount - 1);
-    return shadeColor(hue, factor);
-}
-
 export function formatBucketLabel(dateTime: string, granularity: TimeGranularity): string {
     const date = new Date(dateTime);
     switch (granularity) {
@@ -115,8 +82,9 @@ export interface ChartQueryView {
     id: string;
     label: string;
     metric: string;
-    grouping: GroupBy | null;
     fundIds: string[];
+    accountIds: string[];
+    categories: string[];
     unitValues: string[];
     visible?: boolean;
 }
@@ -135,7 +103,7 @@ export function emptyStreamReport(
             metric: query.metric,
             unit: unitOf(query.metric),
             currency: unitOf(query.metric) === 'CURRENCY' ? targetCurrency : null,
-            groups: [],
+            values: buckets.buckets.map(() => '0'),
         })),
     };
 }
@@ -147,61 +115,44 @@ export function mergeStreamValue(report: MetricsReport, value: MetricsStreamValu
         ...report,
         series: report.series.map(series => {
             if (series.queryId !== value.queryId) return series;
-            const groups = series.groups.map(g => ({ ...g, values: [...g.values] }));
-            for (const [groupKey, groupValue] of Object.entries(value.values)) {
-                let group = groups.find(g => g.groupKey === groupKey);
-                if (!group) {
-                    group = { groupKey, values: report.buckets.map(() => '0') };
-                    groups.push(group);
-                    groups.sort((a, b) => a.groupKey.localeCompare(b.groupKey));
-                }
-                group.values[bucketIndex] = groupValue;
-            }
-            return { ...series, groups };
+            const values = [...series.values];
+            values[bucketIndex] = value.value;
+            return { ...series, values };
         }),
     };
 }
 
-export function makeGroupNameResolver(funds: Fund[], accounts: Account[]) {
-    return (grouping: GroupBy | null, key: string): string => {
-        if (key === 'UNGROUPED') return 'Total';
-        if (grouping === 'FUND') {
-            const fund = funds.find(f => f.id === key);
-            return fund ? fund.name : key;
-        }
-        if (grouping === 'ACCOUNT') {
-            const account = accounts.find(a => a.id === key);
-            return account ? account.name : key;
-        }
-        return key;
-    };
-}
-
 export function autoQueryLabel(
-    query: { metric: string; grouping: GroupBy | null; fundIds: string[]; unitValues: string[] },
-    fundName: (id: string) => string
+    query: { metric: string; fundIds: string[]; accountIds: string[]; categories: string[]; unitValues: string[] },
+    fundName: (id: string) => string,
+    accountName: (id: string) => string,
+    categoryName: (id: string) => string
 ): string {
     const filterParts: string[] = [];
     if (query.fundIds.length > 0) {
         const names = query.fundIds.map(fundName);
         filterParts.push(names.length <= 2 ? names.join(', ') : `${names.length} funds`);
     }
+    if (query.accountIds.length > 0) {
+        const names = query.accountIds.map(accountName);
+        filterParts.push(names.length <= 2 ? names.join(', ') : `${names.length} accounts`);
+    }
+    if (query.categories.length > 0) {
+        const names = query.categories.map(categoryName);
+        filterParts.push(names.length <= 2 ? names.join(', ') : `${names.length} categories`);
+    }
     if (query.unitValues.length > 0) {
         filterParts.push(query.unitValues.length <= 2 ? query.unitValues.join(', ') : `${query.unitValues.length} units`);
     }
     const filterSuffix = filterParts.length > 0 ? ` (${filterParts.join(' · ')})` : '';
-    const groupingSuffix = query.grouping ? ` by ${groupByLabels[query.grouping] ?? query.grouping}` : '';
-    return `${metricLabel(query.metric)}${groupingSuffix}${filterSuffix}`;
+    return `${metricLabel(query.metric)}${filterSuffix}`;
 }
 
 export function buildChartModel(
     report: MetricsReport,
     queries: ChartQueryView[],
-    funds: Fund[],
-    accounts: Account[],
     darkTheme: boolean
 ): { data: MultiSeriesChartDataPoint[]; lines: ChartLine[] } {
-    const resolveGroupName = makeGroupNameResolver(funds, accounts);
     const lines: ChartLine[] = [];
     const data: MultiSeriesChartDataPoint[] = report.buckets.map(bucket => ({
         label: formatBucketLabel(bucket, report.granularity),
@@ -210,21 +161,14 @@ export function buildChartModel(
         if (query.visible === false) return;
         const series = report.series.find(s => s.queryId === query.id);
         if (!series) return;
-        const hue = queryHue(queryIndex, darkTheme);
-        const label = query.label;
-        const groups = [...series.groups].sort((a, b) => a.groupKey.localeCompare(b.groupKey));
-        groups.forEach((group, groupIndex) => {
-            const lineKey = `${query.id}:${group.groupKey}`;
-            const groupName = resolveGroupName(query.grouping, group.groupKey);
-            lines.push({
-                key: lineKey,
-                name: group.groupKey === 'UNGROUPED' ? label : `${label} — ${groupName}`,
-                color: groupShade(hue, groupIndex, groups.length),
-                unit: series.unit,
-            });
-            group.values.forEach((value, bucketIndex) => {
-                data[bucketIndex][lineKey] = formatValue(value, series.unit);
-            });
+        lines.push({
+            key: query.id,
+            name: query.label,
+            color: queryHue(queryIndex, darkTheme),
+            unit: series.unit,
+        });
+        series.values.forEach((value, bucketIndex) => {
+            data[bucketIndex][query.id] = formatValue(value, series.unit);
         });
     });
     return { data, lines };

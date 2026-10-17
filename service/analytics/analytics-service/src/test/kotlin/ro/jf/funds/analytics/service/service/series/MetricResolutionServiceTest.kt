@@ -10,12 +10,9 @@ import kotlinx.datetime.LocalDateTime
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
-import ro.jf.funds.analytics.api.model.GroupingCriteria
 import ro.jf.funds.analytics.api.model.TimeGranularity
 import ro.jf.funds.analytics.service.domain.AnalyticsInputRecordFilter
-import ro.jf.funds.analytics.service.domain.ContextDimension
 import ro.jf.funds.analytics.service.domain.DependencySlices
-import ro.jf.funds.analytics.service.domain.GroupKey
 import ro.jf.funds.analytics.service.domain.MetricQuery
 import ro.jf.funds.analytics.service.domain.MetricResolutionRequest
 import ro.jf.funds.analytics.service.domain.MetricResolutionReport
@@ -27,6 +24,7 @@ import ro.jf.funds.analytics.service.domain.Series
 import ro.jf.funds.analytics.service.domain.SeriesBucketResolver
 import ro.jf.funds.analytics.service.domain.SeriesResolutionContext
 import ro.jf.funds.analytics.service.domain.SeriesSlice
+import ro.jf.funds.platform.api.model.Category
 import ro.jf.funds.platform.api.model.Currency
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -53,14 +51,12 @@ class MetricResolutionServiceTest {
     private fun query(
         id: String,
         metric: Series.Metric,
-        grouping: GroupingCriteria? = null,
         filter: AnalyticsInputRecordFilter = AnalyticsInputRecordFilter(),
-    ) = MetricQuery(id = QueryId(id), metric = metric, context = QueryContext(grouping = grouping, filter = filter))
+    ) = MetricQuery(id = QueryId(id), metric = metric, context = QueryContext(filter = filter))
 
     private operator fun MetricResolutionReport.get(queryId: String): ScalarSeries = this[QueryId(queryId)]
 
-    private fun scalars(value: Int) =
-        SeriesSlice.Scalars(mapOf(GroupKey.Ungrouped to BigDecimal.fromInt(value)))
+    private fun scalars(value: Int) = SeriesSlice.Scalars(BigDecimal.fromInt(value))
 
     private fun scalarResolver(
         onPrevious: suspend () -> Unit = {},
@@ -81,9 +77,8 @@ class MetricResolutionServiceTest {
     private fun testDefinition(
         metric: Series.Metric,
         dependencies: List<Series<*>> = emptyList(),
-        contextSensitivity: Set<ContextDimension> = ContextDimension.ALL,
         factory: (SeriesResolutionContext) -> SeriesBucketResolver<SeriesSlice.Scalars>,
-    ) = object : SeriesDefinition<SeriesSlice.Scalars>(metric, contextSensitivity, dependencies) {
+    ) = object : SeriesDefinition<SeriesSlice.Scalars>(metric, dependencies) {
         override fun createResolver(context: SeriesResolutionContext) = factory(context)
     }
 
@@ -141,31 +136,33 @@ class MetricResolutionServiceTest {
         }
 
     @Test
-    fun `given queries differing only in grouping - when resolving - then grouping-insensitive nodes are shared and sensitive nodes are not`(): Unit =
+    fun `given two queries with different account and category filters - when resolving - then nodes are isolated per filter`(): Unit =
         runBlocking {
-            val insensitiveLeafResolutions = AtomicInteger(0)
-            val sensitiveParentResolutions = AtomicInteger(0)
+            val leafResolutions = AtomicInteger(0)
             val registry = SeriesRegistry(
                 listOf(
-                    testDefinition(Series.TotalProfit, contextSensitivity = setOf(ContextDimension.FILTER)) {
-                        scalarResolver(onPrevious = { insensitiveLeafResolutions.incrementAndGet() }) { _, _ -> scalars(1) }
-                    },
-                    testDefinition(Series.Balance, listOf(Series.TotalProfit)) {
-                        sensitiveParentResolutions.incrementAndGet()
-                        passThrough { it[Series.TotalProfit] }
+                    testDefinition(Series.Balance) { context ->
+                        scalarResolver(onPrevious = { leafResolutions.incrementAndGet() }) { _, _ ->
+                            scalars(context.filter.accountIds.size + context.filter.categories.size)
+                        }
                     },
                 )
             )
+            val accountId = uuid4()
 
-            MetricResolutionService(registry).resolve(
+            val report = MetricResolutionService(registry).resolve(
                 request(
-                    query("grouped", Series.Balance, grouping = GroupingCriteria.FUND),
-                    query("ungrouped", Series.Balance),
+                    query("byAccount", Series.Balance, filter = AnalyticsInputRecordFilter(accountIds = setOf(accountId))),
+                    query(
+                        "byCategory", Series.Balance,
+                        filter = AnalyticsInputRecordFilter(categories = setOf(Category("food"), Category("rent"))),
+                    ),
                 )
             )
 
-            assertThat(insensitiveLeafResolutions.get()).isEqualTo(1)
-            assertThat(sensitiveParentResolutions.get()).isEqualTo(2)
+            assertThat(leafResolutions.get()).isEqualTo(2)
+            assertThat(report["byAccount"].value("2024-01-01T00:00:00")).isEqualTo(BigDecimal.ONE)
+            assertThat(report["byCategory"].value("2024-01-01T00:00:00")).isEqualTo(BigDecimal.TWO)
         }
 
     @Test
@@ -179,12 +176,12 @@ class MetricResolutionServiceTest {
                     },
                 )
             )
-            val fundIds = listOf(uuid4(), uuid4())
+            val categories = listOf(Category("food"), Category("rent"))
 
             val report = MetricResolutionService(registry).resolve(
                 request(
-                    query("q1", Series.Balance, filter = AnalyticsInputRecordFilter(fundIds = fundIds.toSet())),
-                    query("q2", Series.Balance, filter = AnalyticsInputRecordFilter(fundIds = fundIds.reversed().toSet())),
+                    query("q1", Series.Balance, filter = AnalyticsInputRecordFilter(categories = categories.toSet())),
+                    query("q2", Series.Balance, filter = AnalyticsInputRecordFilter(categories = categories.reversed().toSet())),
                 )
             )
 
@@ -230,8 +227,8 @@ class MetricResolutionServiceTest {
                             private var lastSeen: BigDecimal = BigDecimal.ZERO
                             override suspend fun resolvePrevious(previous: DependencySlices) = SeriesSlice.Scalars.EMPTY
                             override suspend fun resolveBucket(bucket: LocalDateTime, inputs: DependencySlices): SeriesSlice.Scalars {
-                                val emitted = SeriesSlice.Scalars(mapOf(GroupKey.Ungrouped to lastSeen))
-                                lastSeen = totalProfit(inputs).values.getValue(GroupKey.Ungrouped)
+                                val emitted = SeriesSlice.Scalars(lastSeen)
+                                lastSeen = totalProfit(inputs).value
                                 return emitted
                             }
                         }
@@ -328,6 +325,5 @@ class MetricResolutionServiceTest {
             assertThat(second["q1"].value("2024-03-01T00:00:00")).isEqualTo(BigDecimal.fromInt(3))
         }
 
-    private fun ScalarSeries.value(bucket: String): BigDecimal =
-        this[LocalDateTime.parse(bucket), GroupKey.Ungrouped]
+    private fun ScalarSeries.value(bucket: String): BigDecimal = this[LocalDateTime.parse(bucket)]
 }

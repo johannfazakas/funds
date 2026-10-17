@@ -20,7 +20,6 @@ data class MetricsReportRequestTO(
 data class MetricQueryTO(
     val id: String,
     val metric: MetricTO,
-    val grouping: GroupingCriteria? = null,
     val filter: ReportFilterTO = ReportFilterTO(),
 ) {
     init {

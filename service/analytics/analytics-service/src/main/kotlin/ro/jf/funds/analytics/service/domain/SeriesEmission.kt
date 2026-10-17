@@ -14,5 +14,5 @@ sealed interface SeriesEmission {
 data class QueryBucketValue(
     val queryId: QueryId,
     val bucket: LocalDateTime,
-    val values: Map<GroupKey, BigDecimal>,
+    val value: BigDecimal,
 )

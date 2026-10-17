@@ -3,20 +3,17 @@ package ro.jf.funds.analytics.service.service.series
 import ro.jf.funds.analytics.service.service.AnalyticsConversionService
 import com.ionspin.kotlin.bignum.decimal.BigDecimal
 import kotlinx.datetime.LocalDateTime
-import ro.jf.funds.analytics.service.domain.ContextDimension
 import ro.jf.funds.analytics.service.domain.DependencySlices
-import ro.jf.funds.analytics.service.domain.GroupKey
 import ro.jf.funds.analytics.service.domain.InvestmentPosition
 import ro.jf.funds.analytics.service.domain.Series
 import ro.jf.funds.analytics.service.domain.SeriesBucketResolver
 import ro.jf.funds.analytics.service.domain.SeriesResolutionContext
 import ro.jf.funds.analytics.service.domain.SeriesSlice
 import ro.jf.funds.analytics.service.domain.UnitAmounts
-import ro.jf.funds.analytics.service.domain.toGroupKey
 
 class TotalInvestmentSeriesDefinition(
     private val conversions: AnalyticsConversionService,
-) : SeriesDefinition<SeriesSlice.Scalars>(Series.TotalInvestment, ContextDimension.ALL, dependencies = listOf(POSITIONS)) {
+) : SeriesDefinition<SeriesSlice.Scalars>(Series.TotalInvestment, dependencies = listOf(POSITIONS)) {
 
     companion object Dependencies {
         private val POSITIONS = Series.PairedPositions
@@ -28,7 +25,7 @@ class TotalInvestmentSeriesDefinition(
     private inner class Resolver(
         private val context: SeriesResolutionContext,
     ) : SeriesBucketResolver<SeriesSlice.Scalars> {
-        private val runningInvestment = mutableMapOf<GroupKey, BigDecimal>()
+        private var runningInvestment = BigDecimal.ZERO
 
         override suspend fun resolvePrevious(previous: DependencySlices): SeriesSlice.Scalars {
             accumulate(previous[POSITIONS].positions)
@@ -37,21 +34,19 @@ class TotalInvestmentSeriesDefinition(
 
         override suspend fun resolveBucket(bucket: LocalDateTime, inputs: DependencySlices): SeriesSlice.Scalars {
             accumulate(inputs[POSITIONS].positions)
-            return SeriesSlice.Scalars(runningInvestment.toMap())
+            return SeriesSlice.Scalars(runningInvestment)
         }
 
         private suspend fun accumulate(positions: List<InvestmentPosition>) {
-            positions.groupBy { it.toGroupKey(context.grouping) }.forEach { (groupKey, groupPositions) ->
-                val converted = conversions.convertPositionsAtHistoricalCost(groupPositions, context.targetCurrency)
-                runningInvestment[groupKey] = (runningInvestment[groupKey] ?: BigDecimal.ZERO) + converted
-            }
+            if (positions.isEmpty()) return
+            runningInvestment += conversions.convertPositionsAtHistoricalCost(positions, context.targetCurrency)
         }
     }
 }
 
 class CurrentInvestmentSeriesDefinition(
     private val conversions: AnalyticsConversionService,
-) : SeriesDefinition<SeriesSlice.Scalars>(Series.CurrentInvestment, ContextDimension.ALL, dependencies = listOf(POSITIONS)) {
+) : SeriesDefinition<SeriesSlice.Scalars>(Series.CurrentInvestment, dependencies = listOf(POSITIONS)) {
 
     companion object Dependencies {
         private val POSITIONS = Series.PairedPositions
@@ -66,14 +61,10 @@ class CurrentInvestmentSeriesDefinition(
         override suspend fun resolvePrevious(previous: DependencySlices): SeriesSlice.Scalars =
             SeriesSlice.Scalars.EMPTY
 
-        override suspend fun resolveBucket(bucket: LocalDateTime, inputs: DependencySlices): SeriesSlice.Scalars {
-            val values = inputs[POSITIONS].positions
-                .groupBy { it.toGroupKey(context.grouping) }
-                .mapValues { (_, groupPositions) ->
-                    conversions.convertPositionsAtHistoricalCost(groupPositions, context.targetCurrency)
-                }
-            return SeriesSlice.Scalars(values)
-        }
+        override suspend fun resolveBucket(bucket: LocalDateTime, inputs: DependencySlices): SeriesSlice.Scalars =
+            SeriesSlice.Scalars(
+                conversions.convertPositionsAtHistoricalCost(inputs[POSITIONS].positions, context.targetCurrency)
+            )
     }
 }
 
@@ -81,7 +72,7 @@ abstract class CumulativeValueSeriesDefinition(
     metric: Series.Metric,
     private val dependency: Series.Internal<SeriesSlice.Amounts>,
     private val conversions: AnalyticsConversionService,
-) : SeriesDefinition<SeriesSlice.Scalars>(metric, ContextDimension.ALL, dependencies = listOf(dependency)) {
+) : SeriesDefinition<SeriesSlice.Scalars>(metric, dependencies = listOf(dependency)) {
 
     override fun createResolver(context: SeriesResolutionContext): SeriesBucketResolver<SeriesSlice.Scalars> =
         Resolver(context)
@@ -89,24 +80,16 @@ abstract class CumulativeValueSeriesDefinition(
     private inner class Resolver(
         private val context: SeriesResolutionContext,
     ) : SeriesBucketResolver<SeriesSlice.Scalars> {
-        private val amounts = mutableMapOf<GroupKey, UnitAmounts>()
+        private var amounts = UnitAmounts.EMPTY
 
         override suspend fun resolvePrevious(previous: DependencySlices): SeriesSlice.Scalars {
-            val previousAmounts = previous[dependency].amounts
-            previousAmounts.groupKeys.forEach { groupKey -> amounts[groupKey] = previousAmounts[groupKey] }
+            amounts = previous[dependency].amounts
             return SeriesSlice.Scalars.EMPTY
         }
 
         override suspend fun resolveBucket(bucket: LocalDateTime, inputs: DependencySlices): SeriesSlice.Scalars {
-            val bucketAmounts = inputs[dependency].amounts
-            for (groupKey in bucketAmounts.groupKeys) {
-                amounts[groupKey] = (amounts[groupKey] ?: UnitAmounts.EMPTY) + bucketAmounts[groupKey]
-            }
-            val values = mutableMapOf<GroupKey, BigDecimal>()
-            for ((groupKey, groupAmounts) in amounts) {
-                values[groupKey] = conversions.convertAmounts(groupAmounts, context.targetCurrency, bucket.date)
-            }
-            return SeriesSlice.Scalars(values)
+            amounts += inputs[dependency].amounts
+            return SeriesSlice.Scalars(conversions.convertAmounts(amounts, context.targetCurrency, bucket.date))
         }
     }
 }
@@ -118,7 +101,7 @@ class CurrencyValueSeriesDefinition(conversions: AnalyticsConversionService) :
     CumulativeValueSeriesDefinition(Series.CurrencyValue, Series.CurrencyAmounts, conversions)
 
 class TotalProfitSeriesDefinition :
-    SeriesDefinition<SeriesSlice.Scalars>(Series.TotalProfit, ContextDimension.ALL, dependencies = listOf(VALUE, INVESTMENT)) {
+    SeriesDefinition<SeriesSlice.Scalars>(Series.TotalProfit, dependencies = listOf(VALUE, INVESTMENT)) {
 
     companion object Dependencies {
         private val VALUE = Series.TotalInstrumentValue
@@ -132,19 +115,13 @@ class TotalProfitSeriesDefinition :
         override suspend fun resolvePrevious(previous: DependencySlices): SeriesSlice.Scalars =
             SeriesSlice.Scalars.EMPTY
 
-        override suspend fun resolveBucket(bucket: LocalDateTime, inputs: DependencySlices): SeriesSlice.Scalars {
-            val valueScalars = inputs[VALUE].values
-            val investmentScalars = inputs[INVESTMENT].values
-            val values = (valueScalars.keys + investmentScalars.keys).associateWith { groupKey ->
-                (valueScalars[groupKey] ?: BigDecimal.ZERO) - (investmentScalars[groupKey] ?: BigDecimal.ZERO)
-            }
-            return SeriesSlice.Scalars(values)
-        }
+        override suspend fun resolveBucket(bucket: LocalDateTime, inputs: DependencySlices): SeriesSlice.Scalars =
+            SeriesSlice.Scalars(inputs[VALUE].value - inputs[INVESTMENT].value)
     }
 }
 
 class CurrentProfitSeriesDefinition :
-    SeriesDefinition<SeriesSlice.Scalars>(Series.CurrentProfit, ContextDimension.ALL, dependencies = listOf(TOTAL_PROFIT)) {
+    SeriesDefinition<SeriesSlice.Scalars>(Series.CurrentProfit, dependencies = listOf(TOTAL_PROFIT)) {
 
     companion object Dependencies {
         private val TOTAL_PROFIT = Series.TotalProfit
@@ -154,18 +131,16 @@ class CurrentProfitSeriesDefinition :
         Resolver()
 
     private inner class Resolver : SeriesBucketResolver<SeriesSlice.Scalars> {
-        private val previousProfit = mutableMapOf<GroupKey, BigDecimal>()
+        private var previousProfit = BigDecimal.ZERO
 
         override suspend fun resolvePrevious(previous: DependencySlices): SeriesSlice.Scalars =
             SeriesSlice.Scalars.EMPTY
 
         override suspend fun resolveBucket(bucket: LocalDateTime, inputs: DependencySlices): SeriesSlice.Scalars {
-            val values = inputs[TOTAL_PROFIT].values.mapValues { (groupKey, profit) ->
-                val current = profit - (previousProfit[groupKey] ?: BigDecimal.ZERO)
-                previousProfit[groupKey] = profit
-                current
-            }
-            return SeriesSlice.Scalars(values)
+            val profit = inputs[TOTAL_PROFIT].value
+            val current = profit - previousProfit
+            previousProfit = profit
+            return SeriesSlice.Scalars(current)
         }
     }
 }

@@ -10,6 +10,7 @@ import io.ktor.server.application.*
 import io.ktor.server.config.*
 import io.ktor.server.testing.*
 import org.assertj.core.api.Assertions.assertThat
+import org.jetbrains.exposed.sql.transactions.transaction
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.koin.dsl.module
@@ -22,7 +23,6 @@ import ro.jf.funds.analytics.api.model.DashboardLookbackTO
 import ro.jf.funds.analytics.api.model.DashboardLookbackUnitTO
 import ro.jf.funds.analytics.api.model.DashboardQueryTO
 import ro.jf.funds.analytics.api.model.DashboardTO
-import ro.jf.funds.analytics.api.model.GroupingCriteria
 import ro.jf.funds.analytics.api.model.MetricTO
 import ro.jf.funds.analytics.api.model.ReportFilterTO
 import ro.jf.funds.analytics.api.model.TimeGranularity
@@ -34,6 +34,7 @@ import ro.jf.funds.analytics.service.config.analyticsDependencies
 import ro.jf.funds.analytics.service.config.configureAnalyticsErrorHandling
 import ro.jf.funds.analytics.service.config.configureAnalyticsRouting
 import ro.jf.funds.conversion.sdk.ConversionSdk
+import ro.jf.funds.platform.api.model.Category
 import ro.jf.funds.platform.api.model.Currency
 import ro.jf.funds.platform.jvm.config.configureContentNegotiation
 import ro.jf.funds.platform.jvm.config.configureDatabaseMigration
@@ -48,9 +49,11 @@ import javax.sql.DataSource
 @ExtendWith(KafkaContainerExtension::class)
 class DashboardApiTest {
 
+    private val database = PostgresContainerExtension.connection
     private val userId = uuid4()
     private val otherUserId = uuid4()
     private val fundId = uuid4()
+    private val accountId = uuid4()
 
     private val conversionServiceConfig = MapApplicationConfig(
         "integration.conversion-service.base-url" to "http://localhost:0",
@@ -81,9 +84,8 @@ class DashboardApiTest {
         id: String = "q1",
         label: String = "Balance by fund",
         metric: MetricTO = MetricTO.BALANCE,
-        grouping: GroupingCriteria? = GroupingCriteria.FUND,
         filter: ReportFilterTO = ReportFilterTO(fundIds = listOf(fundId)),
-    ) = DashboardQueryTO(id = id, label = label, metric = metric, grouping = grouping, filter = filter)
+    ) = DashboardQueryTO(id = id, label = label, metric = metric, filter = filter)
 
     private fun chartWrite(
         name: String = "Balance by fund",
@@ -109,7 +111,14 @@ class DashboardApiTest {
         testApplication {
             configureEnvironment({ testModule() }, dbConfig, kafkaConfig, conversionServiceConfig)
             val client = createJsonHttpClient()
-            val first = client.createDashboard(createDashboardRequest(name = "Wealth", charts = listOf(chartWrite())))
+            val filter = ReportFilterTO(
+                fundIds = listOf(fundId),
+                accountIds = listOf(accountId),
+                categories = listOf(Category("food")),
+            )
+            val first = client.createDashboard(
+                createDashboardRequest(name = "Wealth", charts = listOf(chartWrite(queries = listOf(query(filter = filter))))),
+            )
             val second = client.createDashboard(createDashboardRequest(name = "Spending"))
 
             val listed = client.get(basePath) { header(USER_ID_HEADER, userId) }.body<List<DashboardTO>>()
@@ -126,9 +135,30 @@ class DashboardApiTest {
             assertThat(chart.queries.single().id).isEqualTo("q1")
             assertThat(chart.queries.single().label).isEqualTo("Balance by fund")
             assertThat(chart.queries.single().metric).isEqualTo(MetricTO.BALANCE)
-            assertThat(chart.queries.single().grouping).isEqualTo(GroupingCriteria.FUND)
-            assertThat(chart.queries.single().filter.fundIds).containsExactly(fundId)
+            assertThat(chart.queries.single().filter).isEqualTo(filter)
             assertThat(second.charts).isEmpty()
+        }
+
+    @Test
+    fun `given a stored chart with a legacy grouping field - when getting the dashboard - then queries load without grouping`(): Unit =
+        testApplication {
+            configureEnvironment({ testModule() }, dbConfig, kafkaConfig, conversionServiceConfig)
+            val client = createJsonHttpClient()
+            val created = client.createDashboard(createDashboardRequest(charts = listOf(chartWrite())))
+            val chartId = created.charts.single().id
+
+            val legacyQueries =
+                """[{"id":"q1","label":"Balance by fund","metric":"BALANCE","grouping":"FUND","filter":{"fundIds":["$fundId"]}}]"""
+            transaction(database) {
+                exec("UPDATE dashboard_chart SET queries = '$legacyQueries'::jsonb WHERE id = '$chartId'")
+            }
+
+            val fetched = client.get("$basePath/${created.id}") { header(USER_ID_HEADER, userId) }.body<DashboardTO>()
+            val query = fetched.charts.single().queries.single()
+            assertThat(query.id).isEqualTo("q1")
+            assertThat(query.label).isEqualTo("Balance by fund")
+            assertThat(query.metric).isEqualTo(MetricTO.BALANCE)
+            assertThat(query.filter.fundIds).containsExactly(fundId)
         }
 
     @Test
@@ -160,7 +190,7 @@ class DashboardApiTest {
             )
             val secondChart = created.charts.last()
 
-            val editedQueries = listOf(query(id = "q2", label = "Profit", metric = MetricTO.TOTAL_PROFIT, grouping = null, filter = ReportFilterTO()))
+            val editedQueries = listOf(query(id = "q2", label = "Profit", metric = MetricTO.TOTAL_PROFIT, filter = ReportFilterTO()))
             val response = client.put("$basePath/${created.id}/charts/${secondChart.id}") {
                 contentType(ContentType.Application.Json)
                 header(USER_ID_HEADER, userId)

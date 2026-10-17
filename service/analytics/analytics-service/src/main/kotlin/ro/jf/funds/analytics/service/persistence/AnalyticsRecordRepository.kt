@@ -11,7 +11,6 @@ import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.javatime.datetime
 import org.jetbrains.exposed.sql.json.contains
 import org.jetbrains.exposed.sql.json.json
-import ro.jf.funds.analytics.api.model.GroupingCriteria
 import ro.jf.funds.analytics.api.model.TimeGranularity
 import ro.jf.funds.analytics.service.domain.*
 import ro.jf.funds.fund.api.model.TransactionType
@@ -56,20 +55,18 @@ class AnalyticsRecordRepository(
         userId: Uuid,
         interval: ReportInterval,
         filter: AnalyticsDbRecordFilter = AnalyticsDbRecordFilter(),
-        groupBy: GroupingCriteria? = null,
-    ): BucketedGroupedUnitAmounts = blockingTransaction {
+    ): BucketedUnitAmounts = blockingTransaction {
         val bucket = dateTrunc(interval.granularity, AnalyticsRecordTable.dateTime)
-        val groupColumn = groupBy?.toColumn()
         val totalAmount = AnalyticsRecordTable.amount.sum()
 
-        BucketedGroupedUnitAmounts(
+        BucketedUnitAmounts(
             AnalyticsRecordTable
-                .select(listOfNotNull(bucket, groupColumn, AnalyticsRecordTable.unit, totalAmount).distinct())
+                .select(bucket, AnalyticsRecordTable.unit, totalAmount)
                 .where { AnalyticsRecordTable.userId eq userId.toJavaUuid() }
                 .andWhere { AnalyticsRecordTable.dateTime greaterEq interval.from.toJavaLocalDateTime() }
                 .andWhere { AnalyticsRecordTable.dateTime less interval.to.toJavaLocalDateTime() }
                 .applyFilter(filter)
-                .groupBy(*listOfNotNull(bucket, groupColumn, AnalyticsRecordTable.unit).distinct().toTypedArray())
+                .groupBy(bucket, AnalyticsRecordTable.unit)
                 .orderBy(bucket)
                 .toList()
                 .groupBy { row ->
@@ -77,14 +74,9 @@ class AnalyticsRecordRepository(
                     if (dateTime == interval.truncate(interval.from)) interval.from else dateTime
                 }
                 .mapValues { (_, bucketRows) ->
-                    GroupedUnitAmounts(
-                        bucketRows
-                            .groupBy { row -> groupBy?.let { row.extractGroupKey(it) } ?: GroupKey.Ungrouped }
-                            .mapValues { (_, groupRows) ->
-                                UnitAmounts(groupRows.associate { row ->
-                                    row[AnalyticsRecordTable.unit] to (row[totalAmount] ?: BigDecimal.ZERO)
-                                })
-                            })
+                    UnitAmounts(bucketRows.associate { row ->
+                        row[AnalyticsRecordTable.unit] to (row[totalAmount] ?: BigDecimal.ZERO)
+                    })
                 }
         )
     }
@@ -93,24 +85,18 @@ class AnalyticsRecordRepository(
         userId: Uuid,
         before: LocalDateTime,
         filter: AnalyticsDbRecordFilter = AnalyticsDbRecordFilter(),
-        groupBy: GroupingCriteria? = null,
-    ): GroupedUnitAmounts = blockingTransaction {
-        val groupColumn = groupBy?.toColumn()
+    ): UnitAmounts = blockingTransaction {
         val totalAmount = AnalyticsRecordTable.amount.sum()
 
-        GroupedUnitAmounts(
+        UnitAmounts(
             AnalyticsRecordTable
-                .select(listOfNotNull(groupColumn, AnalyticsRecordTable.unit, totalAmount).distinct())
+                .select(AnalyticsRecordTable.unit, totalAmount)
                 .where { AnalyticsRecordTable.userId eq userId.toJavaUuid() }
                 .andWhere { AnalyticsRecordTable.dateTime less before.toJavaLocalDateTime() }
                 .applyFilter(filter)
-                .groupBy(*listOfNotNull(groupColumn, AnalyticsRecordTable.unit).distinct().toTypedArray())
-                .toList()
-                .groupBy { row -> groupBy?.let { row.extractGroupKey(it) } ?: GroupKey.Ungrouped }
-                .mapValues { (_, groupRows) ->
-                    UnitAmounts(groupRows.associate { row ->
-                        row[AnalyticsRecordTable.unit] to (row[totalAmount] ?: BigDecimal.ZERO)
-                    })
+                .groupBy(AnalyticsRecordTable.unit)
+                .associate { row ->
+                    row[AnalyticsRecordTable.unit] to (row[totalAmount] ?: BigDecimal.ZERO)
                 })
     }
 
@@ -156,24 +142,20 @@ class AnalyticsRecordRepository(
         category = this[AnalyticsRecordTable.category]?.let { Category(it) },
     )
 
-    private fun GroupingCriteria.toColumn(): Column<*> = when (this) {
-        GroupingCriteria.FINANCIAL_UNIT -> AnalyticsRecordTable.unit
-        GroupingCriteria.ACCOUNT -> AnalyticsRecordTable.accountId
-        GroupingCriteria.FUND -> AnalyticsRecordTable.fundId
-        GroupingCriteria.CATEGORY -> AnalyticsRecordTable.category
-    }
-
-    private fun ResultRow.extractGroupKey(groupBy: GroupingCriteria): GroupKey = when (groupBy) {
-        GroupingCriteria.FINANCIAL_UNIT -> GroupKey.ByFinancialUnit(this[AnalyticsRecordTable.unit].value)
-        GroupingCriteria.ACCOUNT -> GroupKey.ByAccount(this[AnalyticsRecordTable.accountId].toString())
-        GroupingCriteria.FUND -> GroupKey.ByFund(this[AnalyticsRecordTable.fundId].toString())
-        GroupingCriteria.CATEGORY -> GroupKey.ByCategory(this[AnalyticsRecordTable.category])
-    }
-
     private fun Query.applyFilter(filter: AnalyticsDbRecordFilter): Query = this
         .let { query ->
             if (filter.fundIds.isNotEmpty())
                 query.andWhere { AnalyticsRecordTable.fundId inList filter.fundIds.map { it.toJavaUuid() } }
+            else query
+        }
+        .let { query ->
+            if (filter.accountIds.isNotEmpty())
+                query.andWhere { AnalyticsRecordTable.accountId inList filter.accountIds.map { it.toJavaUuid() } }
+            else query
+        }
+        .let { query ->
+            if (filter.categories.isNotEmpty())
+                query.andWhere { AnalyticsRecordTable.category inList filter.categories.map { it.value } }
             else query
         }
         .let { query ->

@@ -10,10 +10,8 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import org.junit.jupiter.api.BeforeEach
 import org.mockito.kotlin.any
-import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
-import ro.jf.funds.analytics.api.model.GroupingCriteria
 import ro.jf.funds.analytics.service.domain.*
 import ro.jf.funds.analytics.service.domain.Series
 import ro.jf.funds.analytics.service.persistence.AnalyticsRecordRepository
@@ -92,10 +90,10 @@ abstract class MetricResolutionTestBase {
             .thenReturn(emptyList())
         whenever(analyticsRecordRepository.getRecords(any(), any(), any()))
             .thenReturn(emptyList())
-        whenever(analyticsRecordRepository.getUnitAmountsBefore(any(), any(), any(), anyOrNull()))
-            .thenReturn(GroupedUnitAmounts.EMPTY)
-        whenever(analyticsRecordRepository.getBucketedUnitAmounts(any(), any(), any(), anyOrNull()))
-            .thenReturn(BucketedGroupedUnitAmounts.EMPTY)
+        whenever(analyticsRecordRepository.getUnitAmountsBefore(any(), any(), any()))
+            .thenReturn(UnitAmounts.EMPTY)
+        whenever(analyticsRecordRepository.getBucketedUnitAmounts(any(), any(), any()))
+            .thenReturn(BucketedUnitAmounts.EMPTY)
     }
 
     protected fun givenRate(source: FinancialUnit, target: Currency, date: String, rate: String) {
@@ -106,14 +104,14 @@ abstract class MetricResolutionTestBase {
         metrics: List<Series.Metric>,
         interval: ReportInterval,
         targetCurrency: Currency = Currency.RON,
-        groupBy: GroupingCriteria? = null,
+        filter: AnalyticsInputRecordFilter = AnalyticsInputRecordFilter(),
     ): MetricResolutionReport = metricResolutionService.resolve(
         MetricResolutionRequest(
             userId = userId,
             interval = interval,
             targetCurrency = targetCurrency,
             queries = metrics.map { metric ->
-                MetricQuery(id = QueryId(metric.api.name), metric = metric, context = QueryContext(grouping = groupBy))
+                MetricQuery(id = QueryId(metric.api.name), metric = metric, context = QueryContext(filter = filter))
             },
         )
     )
@@ -121,13 +119,8 @@ abstract class MetricResolutionTestBase {
     protected operator fun MetricResolutionReport.get(metric: Series.Metric): ScalarSeries =
         series.getValue(QueryId(metric.api.name))
 
-    protected fun ungroupedAmounts(amounts: UnitAmounts) =
-        GroupedUnitAmounts(mapOf(GroupKey.Ungrouped to amounts))
-
-    protected fun ungroupedBuckets(vararg entries: Pair<LocalDateTime, UnitAmounts>) =
-        BucketedGroupedUnitAmounts(entries.associate { (dateTime, amounts) ->
-            dateTime to GroupedUnitAmounts(mapOf(GroupKey.Ungrouped to amounts))
-        })
+    protected fun bucketedAmounts(vararg entries: Pair<LocalDateTime, UnitAmounts>) =
+        BucketedUnitAmounts(entries.toMap())
 
     protected fun analyticsRecord(
         dateTime: LocalDateTime,
@@ -178,8 +171,5 @@ abstract class MetricResolutionTestBase {
         )
     }
 
-    protected fun ScalarSeries.value(
-        bucket: String,
-        groupKey: GroupKey = GroupKey.Ungrouped,
-    ): BigDecimal = this[LocalDateTime.parse(bucket), groupKey]
+    protected fun ScalarSeries.value(bucket: String): BigDecimal = this[LocalDateTime.parse(bucket)]
 }

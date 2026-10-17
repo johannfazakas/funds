@@ -1,23 +1,20 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { MetricInfo, MetricsReport, TimeGranularity, listMetrics, streamMetricsReport } from '../api/analyticsApi';
+import { MetricInfo, MetricsReport, listMetrics, streamMetricsReport } from '../api/analyticsApi';
 import { Dashboard, DashboardChart, DashboardLookback, DashboardQuery, getDashboard, toMetricQuery } from '../api/dashboardApi';
-import { Account, listAccounts } from '../api/accountApi';
-import { Fund, listFunds } from '../api/fundApi';
+import { listAccounts } from '../api/accountApi';
+import ChartSettingsBar, { ChartSettings } from '../components/ChartSettingsBar';
 import MultiSeriesChart from '../components/MultiSeriesChart';
 import {
     ChartQueryView,
     buildChartModel,
     emptyStreamReport,
-    granularityOptions,
     mergeStreamValue,
     useIsDarkTheme,
 } from '../lib/chartAssembly';
 import { buildUnitOptions } from '../lib/unitOptions';
 import { Button } from '../components/ui/button';
 import { Card, CardContent } from '../components/ui/card';
-import { DatePicker } from '../components/ui/date-picker';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Loader2, Pencil } from 'lucide-react';
 
 interface DashboardViewPageProps {
@@ -49,12 +46,6 @@ export function resolveLookbackDates(lookback: DashboardLookback): { fromDate: s
     return { fromDate: formatLocalDate(from), toDate: formatLocalDate(to) };
 }
 
-function shiftDay(dateStr: string, days: number): string {
-    const date = new Date(`${dateStr}T00:00:00`);
-    date.setDate(date.getDate() + days);
-    return formatLocalDate(date);
-}
-
 export function lookbackLabel(lookback: DashboardLookback): string {
     const unit = lookback.unit.toLowerCase() + (lookback.amount > 1 ? 's' : '');
     return `last ${lookback.amount} ${unit}`;
@@ -65,30 +56,22 @@ function toQueryView(query: DashboardQuery): ChartQueryView {
         id: query.id,
         label: query.label,
         metric: query.metric,
-        grouping: query.grouping ?? null,
         fundIds: query.filter?.fundIds ?? [],
+        accountIds: query.filter?.accountIds ?? [],
+        categories: query.filter?.categories ?? [],
         unitValues: query.filter?.units?.map(u => u.value) ?? [],
     };
-}
-
-interface ViewSettings {
-    granularity: TimeGranularity;
-    fromDate: string;
-    toDate: string;
-    targetCurrency: string;
 }
 
 interface DashboardChartCardProps {
     userId: string;
     dashboardId: string;
     chart: DashboardChart;
-    settings: ViewSettings;
-    funds: Fund[];
-    accounts: Account[];
+    settings: ChartSettings;
     metrics: MetricInfo[];
 }
 
-function DashboardChartCard({ userId, dashboardId, chart, settings, funds, accounts, metrics }: DashboardChartCardProps) {
+function DashboardChartCard({ userId, dashboardId, chart, settings, metrics }: DashboardChartCardProps) {
     const darkTheme = useIsDarkTheme();
     const [report, setReport] = useState<MetricsReport | null>(null);
     const [loading, setLoading] = useState(true);
@@ -144,7 +127,7 @@ function DashboardChartCard({ userId, dashboardId, chart, settings, funds, accou
         metrics.length,
     ]);
 
-    const chartModel = report ? buildChartModel(report, chart.queries.map(toQueryView), funds, accounts, darkTheme) : null;
+    const chartModel = report ? buildChartModel(report, chart.queries.map(toQueryView), darkTheme) : null;
 
     return (
         <Card className="mb-6">
@@ -180,10 +163,8 @@ function DashboardViewPage({ userId }: DashboardViewPageProps) {
     const [dashboard, setDashboard] = useState<Dashboard | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [metrics, setMetrics] = useState<MetricInfo[]>([]);
-    const [funds, setFunds] = useState<Fund[]>([]);
-    const [accounts, setAccounts] = useState<Account[]>([]);
     const [currencies, setCurrencies] = useState<string[]>([]);
-    const [settings, setSettings] = useState<ViewSettings | null>(null);
+    const [settings, setSettings] = useState<ChartSettings | null>(null);
 
     useEffect(() => {
         if (!dashboardId) return;
@@ -206,9 +187,7 @@ function DashboardViewPage({ userId }: DashboardViewPageProps) {
 
     useEffect(() => {
         listMetrics().then(setMetrics).catch(() => {});
-        listFunds(userId).then(result => setFunds(result.items)).catch(() => {});
         listAccounts(userId).then(result => {
-            setAccounts(result.items);
             setCurrencies(buildUnitOptions(result.items).currencies);
         }).catch(() => {});
     }, [userId]);
@@ -224,10 +203,6 @@ function DashboardViewPage({ userId }: DashboardViewPageProps) {
         );
     }
 
-    const currencyOptions = currencies.includes(settings.targetCurrency)
-        ? currencies
-        : [settings.targetCurrency, ...currencies];
-
     return (
         <div>
             <div className="flex items-center justify-between mb-6">
@@ -240,62 +215,7 @@ function DashboardViewPage({ userId }: DashboardViewPageProps) {
                 </Button>
             </div>
 
-            <Card className="mb-6">
-                <CardContent className="pt-6">
-                    <div className="flex flex-wrap items-end gap-4">
-                        <div className="flex flex-col gap-1">
-                            <label className="text-sm text-muted-foreground">Granularity</label>
-                            <Select
-                                value={settings.granularity}
-                                onValueChange={(v) => setSettings({ ...settings, granularity: v as TimeGranularity })}
-                            >
-                                <SelectTrigger className="w-[140px] h-9">
-                                    <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    {granularityOptions.map(g => (
-                                        <SelectItem key={g.value} value={g.value}>{g.label}</SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
-                        </div>
-                        <div className="flex flex-col gap-1">
-                            <label className="text-sm text-muted-foreground">From</label>
-                            <DatePicker
-                                value={settings.fromDate}
-                                onChange={(v) => setSettings({ ...settings, fromDate: v })}
-                                maxDate={shiftDay(settings.toDate, -1)}
-                                className="w-[160px]"
-                            />
-                        </div>
-                        <div className="flex flex-col gap-1">
-                            <label className="text-sm text-muted-foreground">To</label>
-                            <DatePicker
-                                value={settings.toDate}
-                                onChange={(v) => setSettings({ ...settings, toDate: v })}
-                                minDate={shiftDay(settings.fromDate, 1)}
-                                className="w-[160px]"
-                            />
-                        </div>
-                        <div className="flex flex-col gap-1">
-                            <label className="text-sm text-muted-foreground">Currency</label>
-                            <Select
-                                value={settings.targetCurrency}
-                                onValueChange={(v) => setSettings({ ...settings, targetCurrency: v })}
-                            >
-                                <SelectTrigger className="w-[120px] h-9">
-                                    <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    {currencyOptions.map(c => (
-                                        <SelectItem key={c} value={c}>{c}</SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
-                        </div>
-                    </div>
-                </CardContent>
-            </Card>
+            <ChartSettingsBar settings={settings} currencies={currencies} onChange={setSettings} />
 
             {dashboard.charts.length === 0 && (
                 <p className="text-muted-foreground">
@@ -309,8 +229,6 @@ function DashboardViewPage({ userId }: DashboardViewPageProps) {
                     dashboardId={dashboard.id}
                     chart={chart}
                     settings={settings}
-                    funds={funds}
-                    accounts={accounts}
                     metrics={metrics}
                 />
             ))}

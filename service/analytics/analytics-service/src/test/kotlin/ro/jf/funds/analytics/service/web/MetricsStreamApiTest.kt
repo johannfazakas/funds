@@ -22,8 +22,8 @@ import org.koin.ktor.ext.get
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
-import ro.jf.funds.analytics.api.model.GroupingCriteria
 import ro.jf.funds.analytics.api.model.MetricQueryTO
+import ro.jf.funds.analytics.api.model.ReportFilterTO
 import ro.jf.funds.analytics.api.model.MetricTO
 import ro.jf.funds.analytics.api.model.MetricsReportRequestTO
 import ro.jf.funds.analytics.api.model.MetricsReportTO
@@ -126,7 +126,7 @@ class MetricsStreamApiTest {
             )
             val request = streamRequest(
                 listOf(
-                    MetricQueryTO(id = "by-fund", metric = MetricTO.BALANCE, grouping = GroupingCriteria.FUND),
+                    MetricQueryTO(id = "one-fund", metric = MetricTO.BALANCE, filter = ReportFilterTO(fundIds = listOf(fundId))),
                     MetricQueryTO(id = "plain", metric = MetricTO.BALANCE),
                 )
             )
@@ -156,7 +156,7 @@ class MetricsStreamApiTest {
             assertThat(valueEvents).allSatisfy { assertThat(it.event).isEqualTo("value") }
             val values = valueEvents.map { json.decodeFromString<MetricsStreamValueTO>(it.data) }
             val valuesByQuery = values.groupBy { it.queryId }
-            assertThat(valuesByQuery.keys).containsExactlyInAnyOrder("by-fund", "plain")
+            assertThat(valuesByQuery.keys).containsExactlyInAnyOrder("one-fund", "plain")
             valuesByQuery.forEach { (queryId, queryValues) ->
                 assertThat(queryValues.map { it.bucket })
                     .describedAs("bucket order for query %s", queryId)
@@ -170,14 +170,11 @@ class MetricsStreamApiTest {
             }.body<MetricsReportTO>()
             aggregate.series.forEach { series ->
                 val streamed = valuesByQuery.getValue(series.queryId)
-                series.groups.forEach { group ->
-                    aggregate.buckets.forEachIndexed { bucketIndex, bucket ->
-                        val streamedValue = streamed.first { it.bucket == bucket }.values[group.groupKey]
-                            ?: BigDecimal.ZERO
-                        assertThat(streamedValue)
-                            .describedAs("query %s group %s bucket %s", series.queryId, group.groupKey, bucket)
-                            .isEqualByComparingTo(group.values[bucketIndex])
-                    }
+                aggregate.buckets.forEachIndexed { bucketIndex, bucket ->
+                    val streamedValue = streamed.first { it.bucket == bucket }.value
+                    assertThat(streamedValue)
+                        .describedAs("query %s bucket %s", series.queryId, bucket)
+                        .isEqualByComparingTo(series.values[bucketIndex])
                 }
             }
         }

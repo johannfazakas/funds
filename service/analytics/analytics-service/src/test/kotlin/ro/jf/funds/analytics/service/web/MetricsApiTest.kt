@@ -20,7 +20,6 @@ import org.koin.ktor.ext.get
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
-import ro.jf.funds.analytics.api.model.GroupingCriteria
 import ro.jf.funds.analytics.api.model.MetricInfoTO
 import ro.jf.funds.analytics.api.model.MetricQueryTO
 import ro.jf.funds.analytics.api.model.ReportFilterTO
@@ -40,6 +39,7 @@ import ro.jf.funds.conversion.api.model.ConversionsRequest
 import ro.jf.funds.conversion.api.model.ConversionsResponse
 import ro.jf.funds.conversion.sdk.ConversionSdk
 import ro.jf.funds.fund.api.model.TransactionType
+import ro.jf.funds.platform.api.model.Category
 import ro.jf.funds.platform.api.model.Currency
 import ro.jf.funds.platform.api.model.FinancialUnit
 import ro.jf.funds.platform.api.model.Instrument
@@ -91,10 +91,9 @@ class MetricsApiTest {
     private fun metricsRequest(
         metrics: List<MetricTO>,
         targetCurrency: Currency = Currency.RON,
-        groupBy: GroupingCriteria? = null,
     ) = metricsQueriesRequest(
         queries = metrics.mapIndexed { index, metric ->
-            MetricQueryTO(id = "q${index + 1}", metric = metric, grouping = groupBy)
+            MetricQueryTO(id = "q${index + 1}", metric = metric)
         },
         targetCurrency = targetCurrency,
     )
@@ -145,9 +144,7 @@ class MetricsApiTest {
             assertThat(series.metric).isEqualTo(MetricTO.BALANCE)
             assertThat(series.unit).isEqualTo(MetricUnitTypeTO.CURRENCY)
             assertThat(series.currency).isEqualTo(Currency.RON)
-            val groups = series.groups.single()
-            assertThat(groups.groupKey).isEqualTo("UNGROUPED")
-            assertThat(groups.values).containsExactly(
+            assertThat(series.values).containsExactly(
                 BigDecimal.parseString("500.00"),
                 BigDecimal.parseString("600.00"),
                 BigDecimal.parseString("600.00"),
@@ -184,7 +181,7 @@ class MetricsApiTest {
 
             val profitSeries = report.series.first { it.metric == MetricTO.TOTAL_PROFIT }
             assertThat(profitSeries.unit).isEqualTo(MetricUnitTypeTO.CURRENCY)
-            assertThat(profitSeries.groups.single().values).containsExactly(
+            assertThat(profitSeries.values).containsExactly(
                 BigDecimal.parseString("100.00"),
                 BigDecimal.parseString("200.00"),
                 BigDecimal.parseString("300.00"),
@@ -193,48 +190,12 @@ class MetricsApiTest {
             val rateSeries = report.series.first { it.metric == MetricTO.TOTAL_INTEREST_RATE }
             assertThat(rateSeries.unit).isEqualTo(MetricUnitTypeTO.PERCENTAGE)
             assertThat(rateSeries.currency).isNull()
-            assertThat(rateSeries.groups.single().values).hasSize(3)
-            assertThat(rateSeries.groups.single().values[0].doubleValue(false)).isGreaterThan(0.0)
+            assertThat(rateSeries.values).hasSize(3)
+            assertThat(rateSeries.values[0].doubleValue(false)).isGreaterThan(0.0)
         }
 
     @Test
-    fun `given records in two funds - when requesting grouped balance metric - then returns per-fund series`(): Unit =
-        testApplication {
-            configureEnvironment({ testModule() }, dbConfig, kafkaConfig, conversionServiceConfig)
-            analyticsRecordRepository.saveAll(
-                listOf(
-                    analyticsRecord(dateTime = LocalDateTime.parse("2023-12-01T10:00:00"), amount = "300.00"),
-                    analyticsRecord(dateTime = LocalDateTime.parse("2023-12-01T10:00:00"), amount = "200.00", recordFundId = otherFundId),
-                    analyticsRecord(dateTime = LocalDateTime.parse("2024-01-10T10:00:00"), amount = "100.00"),
-                )
-            )
-
-            val client = createJsonHttpClient()
-            val response = client.post("/funds-api/analytics/v1/metrics") {
-                contentType(ContentType.Application.Json)
-                header(USER_ID_HEADER, userId)
-                setBody(metricsRequest(listOf(MetricTO.BALANCE), groupBy = GroupingCriteria.FUND))
-            }
-
-            assertThat(response.status).isEqualTo(HttpStatusCode.OK)
-            val series = response.body<MetricsReportTO>().series.single()
-            assertThat(series.groups).hasSize(2)
-            val fund1Values = series.groups.first { it.groupKey == fundId.toString() }.values
-            val fund2Values = series.groups.first { it.groupKey == otherFundId.toString() }.values
-            assertThat(fund1Values).containsExactly(
-                BigDecimal.parseString("300.00"),
-                BigDecimal.parseString("400.00"),
-                BigDecimal.parseString("400.00"),
-            )
-            assertThat(fund2Values).containsExactly(
-                BigDecimal.parseString("200.00"),
-                BigDecimal.parseString("200.00"),
-                BigDecimal.parseString("200.00"),
-            )
-        }
-
-    @Test
-    fun `given records in two funds - when requesting same metric with two query contexts - then returns one series per query`(): Unit =
+    fun `given records in two funds - when requesting one fund-filtered query per fund - then returns per-fund series`(): Unit =
         testApplication {
             configureEnvironment({ testModule() }, dbConfig, kafkaConfig, conversionServiceConfig)
             analyticsRecordRepository.saveAll(
@@ -252,8 +213,8 @@ class MetricsApiTest {
                 setBody(
                     metricsQueriesRequest(
                         listOf(
-                            MetricQueryTO(id = "by-fund", metric = MetricTO.BALANCE, grouping = GroupingCriteria.FUND),
-                            MetricQueryTO(id = "single-fund", metric = MetricTO.BALANCE, filter = ReportFilterTO(fundIds = listOf(fundId))),
+                            MetricQueryTO(id = "fund1", metric = MetricTO.BALANCE, filter = ReportFilterTO(fundIds = listOf(fundId))),
+                            MetricQueryTO(id = "fund2", metric = MetricTO.BALANCE, filter = ReportFilterTO(fundIds = listOf(otherFundId))),
                         )
                     )
                 )
@@ -261,20 +222,65 @@ class MetricsApiTest {
 
             assertThat(response.status).isEqualTo(HttpStatusCode.OK)
             val report = response.body<MetricsReportTO>()
-            assertThat(report.series.map { it.queryId }).containsExactly("by-fund", "single-fund")
-
-            val groupedSeries = report.series.first { it.queryId == "by-fund" }
-            assertThat(groupedSeries.groups.map { it.groupKey })
-                .containsExactlyInAnyOrder(fundId.toString(), otherFundId.toString())
-
-            val filteredSeries = report.series.first { it.queryId == "single-fund" }
-            val filteredGroup = filteredSeries.groups.single()
-            assertThat(filteredGroup.groupKey).isEqualTo("UNGROUPED")
-            assertThat(filteredGroup.values).containsExactly(
+            assertThat(report.series.map { it.queryId }).containsExactly("fund1", "fund2")
+            assertThat(report.series.first { it.queryId == "fund1" }.values).containsExactly(
                 BigDecimal.parseString("300.00"),
                 BigDecimal.parseString("400.00"),
                 BigDecimal.parseString("400.00"),
             )
+            assertThat(report.series.first { it.queryId == "fund2" }.values).containsExactly(
+                BigDecimal.parseString("200.00"),
+                BigDecimal.parseString("200.00"),
+                BigDecimal.parseString("200.00"),
+            )
+        }
+
+    @Test
+    fun `given categorized records across accounts - when requesting account and category filtered queries - then filters combine conjunctively and uncategorized records are excluded`(): Unit =
+        testApplication {
+            configureEnvironment({ testModule() }, dbConfig, kafkaConfig, conversionServiceConfig)
+            val otherAccountId = uuid4()
+            analyticsRecordRepository.saveAll(
+                listOf(
+                    analyticsRecord(dateTime = LocalDateTime.parse("2024-01-10T10:00:00"), amount = "100.00", category = "food"),
+                    analyticsRecord(dateTime = LocalDateTime.parse("2024-01-10T10:00:00"), amount = "40.00", category = "food", recordAccountId = otherAccountId),
+                    analyticsRecord(dateTime = LocalDateTime.parse("2024-01-10T10:00:00"), amount = "25.00", category = "rent"),
+                    analyticsRecord(dateTime = LocalDateTime.parse("2024-01-10T10:00:00"), amount = "7.00"),
+                )
+            )
+
+            val client = createJsonHttpClient()
+            val response = client.post("/funds-api/analytics/v1/metrics") {
+                contentType(ContentType.Application.Json)
+                header(USER_ID_HEADER, userId)
+                setBody(
+                    metricsQueriesRequest(
+                        listOf(
+                            MetricQueryTO(
+                                id = "account", metric = MetricTO.BALANCE,
+                                filter = ReportFilterTO(accountIds = listOf(accountId)),
+                            ),
+                            MetricQueryTO(
+                                id = "food", metric = MetricTO.BALANCE,
+                                filter = ReportFilterTO(categories = listOf(Category("food"))),
+                            ),
+                            MetricQueryTO(
+                                id = "account-and-food", metric = MetricTO.BALANCE,
+                                filter = ReportFilterTO(accountIds = listOf(accountId), categories = listOf(Category("food"))),
+                            ),
+                        )
+                    )
+                )
+            }
+
+            assertThat(response.status).isEqualTo(HttpStatusCode.OK)
+            val report = response.body<MetricsReportTO>()
+            assertThat(report.series.first { it.queryId == "account" }.values.last())
+                .isEqualTo(BigDecimal.parseString("132.00"))
+            assertThat(report.series.first { it.queryId == "food" }.values.last())
+                .isEqualTo(BigDecimal.parseString("140.00"))
+            assertThat(report.series.first { it.queryId == "account-and-food" }.values.last())
+                .isEqualTo(BigDecimal.parseString("100.00"))
         }
 
     @Test
@@ -304,7 +310,7 @@ class MetricsApiTest {
                     setBody(metricsRequest(listOf(MetricTO.TOTAL_INTEREST_RATE), targetCurrency = targetCurrency))
                 }
                 assertThat(response.status).isEqualTo(HttpStatusCode.OK)
-                return response.body<MetricsReportTO>().series.single().groups.single().values
+                return response.body<MetricsReportTO>().series.single().values
             }
 
             val eurRates = rates(eur)
@@ -383,18 +389,20 @@ class MetricsApiTest {
         unit: FinancialUnit = Currency("RON"),
         transactionType: TransactionType = TransactionType.SINGLE_RECORD,
         recordFundId: com.benasher44.uuid.Uuid = fundId,
+        recordAccountId: com.benasher44.uuid.Uuid = accountId,
         transactionId: com.benasher44.uuid.Uuid = uuid4(),
+        category: String? = null,
     ) = AnalyticsRecord(
         id = uuid4(),
         userId = userId,
         fundId = recordFundId,
-        accountId = accountId,
+        accountId = recordAccountId,
         transactionId = transactionId,
         transactionType = transactionType,
         dateTime = dateTime,
         amount = BigDecimal.parseString(amount),
         unit = unit,
-        category = null,
+        category = category?.let { Category(it) },
     )
 
     private fun openPositionRecords(

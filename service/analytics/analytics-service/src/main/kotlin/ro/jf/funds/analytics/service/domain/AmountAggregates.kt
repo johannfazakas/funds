@@ -20,29 +20,15 @@ data class UnitAmounts(
     }
 }
 
-class GroupedUnitAmounts(
-    private val byGroup: Map<GroupKey, UnitAmounts>,
-) {
-    val units: Set<FinancialUnit> = byGroup.values.flatMap { it.units }.toSet()
-    val groupKeys: Set<GroupKey> = byGroup.keys
-
-    operator fun get(groupKey: GroupKey): UnitAmounts = byGroup[groupKey] ?: UnitAmounts.EMPTY
-
-    companion object {
-        val EMPTY = GroupedUnitAmounts(emptyMap())
-    }
-}
-
-class BucketedGroupedUnitAmounts(
-    private val byBucket: Map<LocalDateTime, GroupedUnitAmounts>,
+class BucketedUnitAmounts(
+    private val byBucket: Map<LocalDateTime, UnitAmounts>,
 ) {
     val units: Set<FinancialUnit> = byBucket.values.flatMap { it.units }.toSet()
-    val groupKeys: Set<GroupKey> = byBucket.values.flatMap { it.groupKeys }.toSet()
 
-    fun getBucket(bucketDateTime: LocalDateTime): GroupedUnitAmounts =
-        byBucket[bucketDateTime] ?: GroupedUnitAmounts.EMPTY
+    fun getBucket(bucketDateTime: LocalDateTime): UnitAmounts =
+        byBucket[bucketDateTime] ?: UnitAmounts.EMPTY
 
     companion object {
-        val EMPTY = BucketedGroupedUnitAmounts(emptyMap())
+        val EMPTY = BucketedUnitAmounts(emptyMap())
     }
 }

@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { listMetrics, streamMetricsReport, TimeGranularity, GroupBy, MetricInfo, MetricsReport } from '../api/analyticsApi';
+import { listMetrics, streamMetricsReport, TimeGranularity, MetricInfo, MetricsReport } from '../api/analyticsApi';
 import { Dashboard, DashboardQuery, appendDashboardChart, listDashboards, notifyDashboardsChanged, toMetricQuery } from '../api/dashboardApi';
 import { listFunds, Fund } from '../api/fundApi';
 import { listAccounts, Account } from '../api/accountApi';
+import { listCategories, Category } from '../api/categoryApi';
+import ChartSettingsBar from '../components/ChartSettingsBar';
 import MultiSeriesChart from '../components/MultiSeriesChart';
 import MetricQueryEditor, { QueryState } from '../components/MetricQueryEditor';
-import { ChartQueryView, autoQueryLabel, buildChartModel, emptyStreamReport, granularityOptions, groupByOptions, mergeStreamValue, metricLabel, queryHue, useIsDarkTheme } from '../lib/chartAssembly';
+import { ChartQueryView, autoQueryLabel, buildChartModel, emptyStreamReport, mergeStreamValue, metricLabel, queryHue, useIsDarkTheme } from '../lib/chartAssembly';
 import { buildUnitOptions } from '../lib/unitOptions';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { MultiSelectOption, MultiSelectGroup } from '../components/ui/multi-select';
 import { Button } from '../components/ui/button';
 import { Card, CardContent } from '../components/ui/card';
-import { DatePicker } from '../components/ui/date-picker';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
@@ -31,8 +32,9 @@ function defaultQuery(): QueryState {
         label: metricLabel('BALANCE'),
         labelTouched: false,
         metric: 'BALANCE',
-        groupBy: 'NONE',
         fundIds: [],
+        accountIds: [],
+        categories: [],
         units: [],
         visible: true,
         collapsed: false,
@@ -68,9 +70,13 @@ function loadPersistedState(): PersistedState | null {
         const state = JSON.parse(raw) as PersistedState;
         if (!Array.isArray(state.queries) || state.queries.length === 0) return null;
         if (state.queries.some(q => !q.id || !q.metric)) return null;
-        state.queries = state.queries.map(q => (q.label
-            ? q
-            : { ...q, label: metricLabel(q.metric), labelTouched: false }));
+        state.queries = state.queries.map(q => ({
+            ...q,
+            label: q.label || metricLabel(q.metric),
+            labelTouched: q.label ? q.labelTouched : false,
+            accountIds: q.accountIds ?? [],
+            categories: q.categories ?? [],
+        }));
         return state;
     } catch {
         return null;
@@ -81,22 +87,14 @@ function toLocalDateTime(dateStr: string): string {
     return `${dateStr}T00:00:00`;
 }
 
-function shiftDay(dateStr: string, days: number): string {
-    const date = new Date(`${dateStr}T00:00:00`);
-    date.setDate(date.getDate() + days);
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-}
-
 function toQueryView(query: QueryState): ChartQueryView {
     return {
         id: query.id,
         label: query.label,
         metric: query.metric,
-        grouping: query.groupBy !== 'NONE' ? query.groupBy as GroupBy : null,
         fundIds: query.fundIds,
+        accountIds: query.accountIds,
+        categories: query.categories,
         unitValues: query.units.map(key => key.split(':')[1]),
         visible: query.visible,
     };
@@ -111,9 +109,10 @@ function toDashboardQuery(query: QueryState): DashboardQuery {
         id: query.id,
         label: query.label,
         metric: query.metric,
-        grouping: query.groupBy !== 'NONE' ? query.groupBy as GroupBy : undefined,
         filter: {
             fundIds: query.fundIds.length > 0 ? query.fundIds : undefined,
+            accountIds: query.accountIds.length > 0 ? query.accountIds : undefined,
+            categories: query.categories.length > 0 ? query.categories : undefined,
             units: units.length > 0 ? units : undefined,
         },
     };
@@ -135,6 +134,7 @@ function AnalyticsPage({ userId }: AnalyticsPageProps) {
 
     const [funds, setFunds] = useState<Fund[]>([]);
     const [accounts, setAccounts] = useState<Account[]>([]);
+    const [categories, setCategories] = useState<Category[]>([]);
     const [unitGroups, setUnitGroups] = useState<MultiSelectGroup[]>([]);
 
     const [showAddToDashboard, setShowAddToDashboard] = useState(false);
@@ -167,12 +167,14 @@ function AnalyticsPage({ userId }: AnalyticsPageProps) {
     useEffect(() => {
         async function loadFilterOptions() {
             try {
-                const [fundsResult, accountsResult] = await Promise.all([
+                const [fundsResult, accountsResult, categoriesResult] = await Promise.all([
                     listFunds(userId),
                     listAccounts(userId),
+                    listCategories(userId),
                 ]);
                 setFunds(fundsResult.items);
                 setAccounts(accountsResult.items);
+                setCategories(categoriesResult);
                 const options = buildUnitOptions(accountsResult.items);
                 setUnitGroups(options.unitGroups);
                 if (options.currencies.length > 0 && !targetCurrency) {
@@ -244,10 +246,12 @@ function AnalyticsPage({ userId }: AnalyticsPageProps) {
     }, [targetCurrency]);
 
     const fundName = (id: string) => funds.find(f => f.id === id)?.name ?? id;
+    const accountName = (id: string) => accounts.find(a => a.id === id)?.name ?? id;
+    const categoryName = (id: string) => categories.find(c => c.id === id)?.name ?? id;
 
     const withAutoLabel = (query: QueryState): QueryState => (query.labelTouched
         ? query
-        : { ...query, label: autoQueryLabel(toQueryView(query), fundName) });
+        : { ...query, label: autoQueryLabel(toQueryView(query), fundName, accountName, categoryName) });
 
     const updateQuery = (updated: QueryState) => {
         const next = withAutoLabel(updated);
@@ -313,65 +317,38 @@ function AnalyticsPage({ userId }: AnalyticsPageProps) {
         }
     };
 
-    const chart = report ? buildChartModel(report, queries.map(toQueryView), funds, accounts, darkTheme) : null;
+    const chart = report ? buildChartModel(report, queries.map(toQueryView), darkTheme) : null;
 
     const fundMultiSelectOptions: MultiSelectOption[] = funds.map(f => ({ value: f.id, label: f.name }));
-    const currencyOptions = unitGroups
+    const accountMultiSelectOptions: MultiSelectOption[] = accounts.map(a => ({ value: a.id, label: a.name }));
+    const categoryMultiSelectOptions: MultiSelectOption[] = categories.map(c => ({ value: c.id, label: c.name }));
+    const currencies = unitGroups
         .flatMap(g => g.options)
         .filter(u => u.value.startsWith('currency:'))
-        .map(u => ({ value: u.value.split(':')[1], label: u.value.split(':')[1] }));
+        .map(u => u.value.split(':')[1]);
 
     return (
         <div>
             <h1 className="text-2xl font-bold mb-6">Chart</h1>
 
-            <Card className="mb-6">
-                <CardContent className="pt-6">
-                    <div className="flex flex-wrap items-end gap-4">
-                        <div className="flex flex-col gap-1">
-                            <label className="text-sm text-muted-foreground">Granularity</label>
-                            <Select value={granularity} onValueChange={(v) => setGranularity(v as TimeGranularity)}>
-                                <SelectTrigger className="w-[140px] h-9">
-                                    <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    {granularityOptions.map(g => (
-                                        <SelectItem key={g.value} value={g.value}>{g.label}</SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
-                        </div>
-                        <div className="flex flex-col gap-1">
-                            <label className="text-sm text-muted-foreground">Report currency</label>
-                            <Select value={targetCurrency} onValueChange={setTargetCurrency}>
-                                <SelectTrigger className="w-[140px] h-9">
-                                    <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    {currencyOptions.map(c => (
-                                        <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
-                        </div>
-                        <div className="flex flex-col gap-1">
-                            <label className="text-sm text-muted-foreground">From</label>
-                            <DatePicker value={fromDate} onChange={setFromDate} maxDate={shiftDay(toDate, -1)} className="w-[160px]" />
-                        </div>
-                        <div className="flex flex-col gap-1">
-                            <label className="text-sm text-muted-foreground">To</label>
-                            <DatePicker value={toDate} onChange={setToDate} minDate={shiftDay(fromDate, 1)} className="w-[160px]" />
-                        </div>
-                        <Button size="sm" onClick={loadData} disabled={!targetCurrency || loading || fromDate >= toDate}>
-                            {loading ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-                            Generate
-                        </Button>
-                        <Button variant="outline" size="sm" onClick={openAddToDashboard}>
-                            Add to dashboard
-                        </Button>
-                    </div>
-                </CardContent>
-            </Card>
+            <ChartSettingsBar
+                settings={{ granularity, fromDate, toDate, targetCurrency }}
+                currencies={currencies}
+                onChange={(s) => {
+                    setGranularity(s.granularity);
+                    setFromDate(s.fromDate);
+                    setToDate(s.toDate);
+                    setTargetCurrency(s.targetCurrency);
+                }}
+            >
+                <Button size="sm" onClick={loadData} disabled={!targetCurrency || loading || fromDate >= toDate}>
+                    {loading ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
+                    Generate
+                </Button>
+                <Button variant="outline" size="sm" onClick={openAddToDashboard}>
+                    Add to dashboard
+                </Button>
+            </ChartSettingsBar>
 
             {loading && (
                 <div className="flex justify-center p-8">
@@ -402,8 +379,9 @@ function AnalyticsPage({ userId }: AnalyticsPageProps) {
                         color={queryHue(index, darkTheme)}
                         metricLabel={metricLabel}
                         metrics={metrics}
-                        groupByOptions={groupByOptions}
                         fundOptions={fundMultiSelectOptions}
+                        accountOptions={accountMultiSelectOptions}
+                        categoryOptions={categoryMultiSelectOptions}
                         unitGroups={unitGroups}
                         removable={queries.length > 1}
                         moveUpDisabled={index === 0}

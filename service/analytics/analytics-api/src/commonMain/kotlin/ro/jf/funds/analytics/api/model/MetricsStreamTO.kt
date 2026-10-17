@@ -18,7 +18,7 @@ data class MetricsStreamBucketsTO(
 data class MetricsStreamValueTO(
     val queryId: String,
     val bucket: LocalDateTime,
-    val values: Map<String, BigDecimal>,
+    val value: BigDecimal,
 )
 
 @Serializable

@@ -27,7 +27,7 @@ class MetricResolutionService(
         MetricResolutionReport(
             buckets = buckets,
             series = collected.mapValues { (_, bucketValues) ->
-                ScalarSeries(bucketValues.associate { it.bucket to it.values })
+                ScalarSeries(bucketValues.associate { it.bucket to it.value })
             },
         )
     }
@@ -41,12 +41,12 @@ class MetricResolutionService(
             launch {
                 // shared flows never signal completion, so collection is bounded by the bucket clock:
                 // after one emission per bucket the subscription is cancelled, letting the request scope close
-                flows.getValue(nodeKey(query.metric, query.context))
+                flows.getValue(SeriesNode(query.metric, query.context))
                     .filterIsInstance<SeriesEmission.Bucket>()
                     .take(buckets.size)
                     .collect { emission ->
                         val scalars = emission.value as SeriesSlice.Scalars
-                        send(QueryBucketValue(query.id, emission.dateTime, scalars.values))
+                        send(QueryBucketValue(query.id, emission.dateTime, scalars.value))
                     }
             }
         }
@@ -65,11 +65,11 @@ class MetricResolutionService(
         val flows = mutableMapOf<SeriesNode, Flow<SeriesEmission>>()
         request.queries.forEach { query ->
             for (series in resolutionOrder(query.metric)) {
-                val node = nodeKey(series, query.context)
+                val node = SeriesNode(series, query.context)
                 if (node in flows) continue
                 val definition = registry[series]
                 val dependencyFlows = definition.dependencies.map { dependency ->
-                    dependency to flows.getValue(nodeKey(dependency, query.context))
+                    dependency to flows.getValue(SeriesNode(dependency, query.context))
                 }
                 flows[node] = nodeFlow(definition, request.resolutionContext(node.context), buckets, dependencyFlows)
                     // shared so fan-out consumers observe a single execution per node; replay buffers the
@@ -79,16 +79,6 @@ class MetricResolutionService(
             }
         }
         return flows
-    }
-
-    private fun nodeKey(series: Series<*>, context: QueryContext): SeriesNode =
-        SeriesNode(series, context.projected(effectiveSensitivity(series)))
-
-    // a node must distinguish every context dimension its dependency closure distinguishes, otherwise
-    // one shared node would wire to dependency nodes resolved under another query's context
-    private fun effectiveSensitivity(series: Series<*>): Set<ContextDimension> {
-        val definition = registry[series]
-        return definition.contextSensitivity + definition.dependencies.flatMap { effectiveSensitivity(it) }
     }
 
     private fun resolutionOrder(requested: Series.Metric): List<Series<*>> {

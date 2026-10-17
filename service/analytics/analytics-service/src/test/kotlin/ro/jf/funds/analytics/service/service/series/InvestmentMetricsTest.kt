@@ -7,14 +7,15 @@ import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.eq
-import org.mockito.kotlin.isNull
 import org.mockito.kotlin.whenever
-import ro.jf.funds.analytics.api.model.GroupingCriteria
 import ro.jf.funds.analytics.api.model.TimeGranularity
+import ro.jf.funds.analytics.service.domain.AnalyticsDbRecordFilter
+import ro.jf.funds.analytics.service.domain.AnalyticsInputRecordFilter
 import ro.jf.funds.analytics.service.domain.Series
-import ro.jf.funds.analytics.service.domain.GroupKey
 import ro.jf.funds.analytics.service.domain.ReportInterval
 import ro.jf.funds.analytics.service.domain.UnitAmounts
+import ro.jf.funds.fund.api.model.TransactionType
+import ro.jf.funds.platform.api.model.Category
 import ro.jf.funds.platform.api.model.Currency
 import ro.jf.funds.platform.api.model.Instrument
 
@@ -44,13 +45,13 @@ class InvestmentMetricsTest : MetricResolutionTestBase() {
                     currencyUnit = Currency.RON, currencyAmount = "-1000.00",
                     instrumentUnit = vt, instrumentAmount = "10.00",
                 ))
-            whenever(analyticsRecordRepository.getBucketedUnitAmounts(any(), any(), eq(instrumentFilter), isNull()))
-                .thenReturn(ungroupedBuckets(
+            whenever(analyticsRecordRepository.getBucketedUnitAmounts(any(), any(), eq(instrumentFilter)))
+                .thenReturn(bucketedAmounts(
                     LocalDateTime.parse("2024-01-01T00:00:00") to
                         UnitAmounts(mapOf(vt to BigDecimal.parseString("10.00"))),
                 ))
-            whenever(analyticsRecordRepository.getBucketedUnitAmounts(any(), any(), eq(currencyFilter), isNull()))
-                .thenReturn(ungroupedBuckets(
+            whenever(analyticsRecordRepository.getBucketedUnitAmounts(any(), any(), eq(currencyFilter)))
+                .thenReturn(bucketedAmounts(
                     LocalDateTime.parse("2024-01-01T00:00:00") to
                         UnitAmounts(mapOf(Currency.RON to BigDecimal.parseString("-1000.00"))),
                 ))
@@ -101,10 +102,10 @@ class InvestmentMetricsTest : MetricResolutionTestBase() {
                     currencyUnit = Currency.RON, currencyAmount = "-300.00",
                     instrumentUnit = vt, instrumentAmount = "3.00",
                 ))
-            whenever(analyticsRecordRepository.getUnitAmountsBefore(any(), any(), eq(instrumentFilter), isNull()))
-                .thenReturn(ungroupedAmounts(UnitAmounts(mapOf(vt to BigDecimal.parseString("5.00")))))
-            whenever(analyticsRecordRepository.getBucketedUnitAmounts(any(), any(), eq(instrumentFilter), isNull()))
-                .thenReturn(ungroupedBuckets(
+            whenever(analyticsRecordRepository.getUnitAmountsBefore(any(), any(), eq(instrumentFilter)))
+                .thenReturn(UnitAmounts(mapOf(vt to BigDecimal.parseString("5.00"))))
+            whenever(analyticsRecordRepository.getBucketedUnitAmounts(any(), any(), eq(instrumentFilter)))
+                .thenReturn(bucketedAmounts(
                     LocalDateTime.parse("2024-02-01T00:00:00") to
                         UnitAmounts(mapOf(vt to BigDecimal.parseString("3.00"))),
                 ))
@@ -150,29 +151,26 @@ class InvestmentMetricsTest : MetricResolutionTestBase() {
         }
 
     @Test
-    fun `given grouping by financial unit - when resolving total investment - then investment attributed to paired instrument group`(): Unit =
+    fun `given a category filter - when resolving total investment - then only the filtered category's positions contribute`(): Unit =
         runBlocking {
-            val sxr8 = Instrument("SXR8")
-            whenever(analyticsRecordRepository.getRecords(any(), any(), eq(openPositionFilter)))
-                .thenReturn(
-                    openPositionRecords(
-                        dateTime = LocalDateTime.parse("2024-01-10T00:00:00"),
-                        currencyUnit = Currency.RON, currencyAmount = "-1000.00",
-                        instrumentUnit = vt, instrumentAmount = "10.00",
-                    ) + openPositionRecords(
-                        dateTime = LocalDateTime.parse("2024-01-20T00:00:00"),
-                        currencyUnit = Currency.RON, currencyAmount = "-600.00",
-                        instrumentUnit = sxr8, instrumentAmount = "2.00",
-                    )
-                )
+            val category = Category("etf")
+            val categoryOpenPositionFilter = AnalyticsDbRecordFilter(
+                categories = listOf(category),
+                transactionTypes = listOf(TransactionType.OPEN_POSITION),
+            )
+            whenever(analyticsRecordRepository.getRecords(any(), any(), eq(categoryOpenPositionFilter)))
+                .thenReturn(openPositionRecords(
+                    dateTime = LocalDateTime.parse("2024-01-10T00:00:00"),
+                    currencyUnit = Currency.RON, currencyAmount = "-1000.00",
+                    instrumentUnit = vt, instrumentAmount = "10.00",
+                    category = "etf",
+                ))
 
             val totalInvestment = resolve(
-                listOf(Series.TotalInvestment), interval, groupBy = GroupingCriteria.FINANCIAL_UNIT,
+                listOf(Series.TotalInvestment), interval,
+                filter = AnalyticsInputRecordFilter(categories = setOf(category)),
             )[Series.TotalInvestment]
 
-            assertThat(totalInvestment.value("2024-01-01T00:00:00", GroupKey.ByFinancialUnit("VT")))
-                .isEqualTo(BigDecimal.parseString("1000.00"))
-            assertThat(totalInvestment.value("2024-01-01T00:00:00", GroupKey.ByFinancialUnit("SXR8")))
-                .isEqualTo(BigDecimal.parseString("600.00"))
+            assertThat(totalInvestment.value("2024-01-01T00:00:00")).isEqualTo(BigDecimal.parseString("1000.00"))
         }
 }

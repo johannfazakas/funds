@@ -4,13 +4,9 @@ import com.ionspin.kotlin.bignum.decimal.BigDecimal
 import kotlinx.datetime.LocalDateTime
 
 data class ScalarSeries(
-    val byBucket: Map<LocalDateTime, Map<GroupKey, BigDecimal>>,
+    val byBucket: Map<LocalDateTime, BigDecimal>,
 ) {
-    val groupKeys: Set<GroupKey>
-        get() = byBucket.values.flatMap { it.keys }.toSet().ifEmpty { setOf(GroupKey.Ungrouped) }
-
-    operator fun get(bucket: LocalDateTime, groupKey: GroupKey): BigDecimal =
-        byBucket[bucket]?.get(groupKey) ?: BigDecimal.ZERO
+    operator fun get(bucket: LocalDateTime): BigDecimal = byBucket[bucket] ?: BigDecimal.ZERO
 }
 
 data class MetricResolutionReport(

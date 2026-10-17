@@ -22,11 +22,5 @@ data class MetricSeriesTO(
     val metric: MetricTO,
     val unit: MetricUnitTypeTO,
     val currency: Currency? = null,
-    val groups: List<MetricSeriesGroupTO>,
-)
-
-@Serializable
-data class MetricSeriesGroupTO(
-    val groupKey: String,
     val values: List<BigDecimal>,
 )

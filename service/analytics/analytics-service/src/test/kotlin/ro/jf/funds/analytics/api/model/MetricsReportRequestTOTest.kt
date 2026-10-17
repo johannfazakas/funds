@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
+import ro.jf.funds.platform.api.model.Category
 import ro.jf.funds.platform.api.model.Currency
 
 class MetricsReportRequestTOTest {
@@ -71,7 +72,7 @@ class MetricsReportRequestTOTest {
     @Test
     fun `given valid payload - when deserializing request - then parses queries and nested interval`() {
         val payload = """
-            {"interval":{"granularity":"MONTHLY","from":"2024-01-01T00:00:00","to":"2024-04-01T00:00:00"},"targetCurrency":"RON","queries":[{"id":"q1","metric":"BALANCE","grouping":"FUND","filter":{"fundIds":[]}},{"id":"q2","metric":"TOTAL_PROFIT"}]}
+            {"interval":{"granularity":"MONTHLY","from":"2024-01-01T00:00:00","to":"2024-04-01T00:00:00"},"targetCurrency":"RON","queries":[{"id":"q1","metric":"BALANCE","filter":{"fundIds":["aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"],"accountIds":["cccccccc-cccc-cccc-cccc-cccccccccccc"],"categories":["food"]}},{"id":"q2","metric":"TOTAL_PROFIT"}]}
         """.trimIndent()
 
         val request = Json.decodeFromString<MetricsReportRequestTO>(payload)
@@ -79,7 +80,9 @@ class MetricsReportRequestTOTest {
         assertThat(request.queries.map { it.id }).containsExactly("q1", "q2")
         assertThat(request.queries.map { it.metric }).containsExactly(MetricTO.BALANCE, MetricTO.TOTAL_PROFIT)
         assertThat(request.interval.granularity).isEqualTo(TimeGranularity.MONTHLY)
-        assertThat(request.queries[0].grouping).isEqualTo(GroupingCriteria.FUND)
-        assertThat(request.queries[1].grouping).isNull()
+        assertThat(request.queries[0].filter.fundIds).hasSize(1)
+        assertThat(request.queries[0].filter.accountIds).hasSize(1)
+        assertThat(request.queries[0].filter.categories).containsExactly(Category("food"))
+        assertThat(request.queries[1].filter).isEqualTo(ReportFilterTO())
     }
 }

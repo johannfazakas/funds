@@ -12,7 +12,6 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import mu.KotlinLogging.logger
 import ro.jf.funds.analytics.api.model.MetricInfoTO
-import ro.jf.funds.analytics.api.model.MetricSeriesGroupTO
 import ro.jf.funds.analytics.api.model.MetricSeriesTO
 import ro.jf.funds.analytics.api.model.MetricTO
 import ro.jf.funds.analytics.api.model.MetricUnitTypeTO
@@ -86,7 +85,7 @@ private suspend fun ServerSSESession.streamMetrics(
                 MetricsStreamValueTO(
                     queryId = bucketValue.queryId.value,
                     bucket = bucketValue.bucket,
-                    values = bucketValue.values.mapKeys { (groupKey, _) -> groupKey.apiValue },
+                    value = bucketValue.value,
                 ),
             )
         }
@@ -113,9 +112,10 @@ private fun MetricsReportRequestTO.toResolutionRequest(userId: Uuid): MetricReso
                 id = QueryId(query.id),
                 metric = Series.of(query.metric),
                 context = QueryContext(
-                    grouping = query.grouping,
                     filter = AnalyticsInputRecordFilter(
                         fundIds = query.filter.fundIds.toSet(),
+                        accountIds = query.filter.accountIds.toSet(),
+                        categories = query.filter.categories.toSet(),
                         units = query.filter.units.toSet(),
                     ),
                 ),
@@ -133,14 +133,7 @@ private fun MetricResolutionReport.toTO(request: MetricsReportRequestTO): Metric
             metric = query.metric,
             unit = query.metric.unit,
             currency = request.targetCurrency.takeIf { query.metric.unit == MetricUnitTypeTO.CURRENCY },
-            groups = scalarSeries.groupKeys
-                .sortedBy { it.apiValue }
-                .map { groupKey ->
-                    MetricSeriesGroupTO(
-                        groupKey = groupKey.apiValue,
-                        values = buckets.map { bucket -> scalarSeries[bucket, groupKey] },
-                    )
-                },
+            values = buckets.map { bucket -> scalarSeries[bucket] },
         )
     },
 )

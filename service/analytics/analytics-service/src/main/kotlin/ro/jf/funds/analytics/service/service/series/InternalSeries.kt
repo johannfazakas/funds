@@ -2,8 +2,7 @@ package ro.jf.funds.analytics.service.service.series
 
 import kotlinx.datetime.LocalDateTime
 import ro.jf.funds.analytics.service.domain.AnalyticsRecord
-import ro.jf.funds.analytics.service.domain.BucketedGroupedUnitAmounts
-import ro.jf.funds.analytics.service.domain.ContextDimension
+import ro.jf.funds.analytics.service.domain.BucketedUnitAmounts
 import ro.jf.funds.analytics.service.domain.DependencySlices
 import ro.jf.funds.analytics.service.domain.InvestmentPosition
 import ro.jf.funds.analytics.service.domain.SeriesResolutionContext
@@ -21,7 +20,7 @@ abstract class UnitAmountsLeafSeriesDefinition(
     private val repository: AnalyticsRecordRepository,
     private val transactionTypes: List<TransactionType> = emptyList(),
     private val unitTypes: List<UnitType> = emptyList(),
-) : SeriesDefinition<SeriesSlice.Amounts>(series, ContextDimension.ALL) {
+) : SeriesDefinition<SeriesSlice.Amounts>(series) {
 
     override fun createResolver(context: SeriesResolutionContext): SeriesBucketResolver<SeriesSlice.Amounts> =
         Resolver(context)
@@ -30,19 +29,19 @@ abstract class UnitAmountsLeafSeriesDefinition(
         private val context: SeriesResolutionContext,
     ) : SeriesBucketResolver<SeriesSlice.Amounts> {
         private val dbFilter = context.filter.toDbFilter(transactionTypes, unitTypes)
-        private var bucketed: BucketedGroupedUnitAmounts? = null
+        private var bucketed: BucketedUnitAmounts? = null
 
         override suspend fun resolvePrevious(previous: DependencySlices): SeriesSlice.Amounts =
             SeriesSlice.Amounts(
-                repository.getUnitAmountsBefore(context.userId, context.interval.from, dbFilter, context.grouping)
+                repository.getUnitAmountsBefore(context.userId, context.interval.from, dbFilter)
             )
 
         override suspend fun resolveBucket(bucket: LocalDateTime, inputs: DependencySlices): SeriesSlice.Amounts =
             SeriesSlice.Amounts(bucketed().getBucket(bucket))
 
-        private suspend fun bucketed(): BucketedGroupedUnitAmounts =
+        private suspend fun bucketed(): BucketedUnitAmounts =
             bucketed
-                ?: repository.getBucketedUnitAmounts(context.userId, context.interval, dbFilter, context.grouping)
+                ?: repository.getBucketedUnitAmounts(context.userId, context.interval, dbFilter)
                     .also { bucketed = it }
     }
 }
@@ -62,10 +61,7 @@ class CurrencyAmountsSeriesDefinition(repository: AnalyticsRecordRepository) :
 
 class OpenPositionRecordsSeriesDefinition(
     private val repository: AnalyticsRecordRepository,
-) : SeriesDefinition<SeriesSlice.Records>(
-    Series.OpenPositionRecords,
-    contextSensitivity = setOf(ContextDimension.FILTER),
-) {
+) : SeriesDefinition<SeriesSlice.Records>(Series.OpenPositionRecords) {
 
     override fun createResolver(context: SeriesResolutionContext): SeriesBucketResolver<SeriesSlice.Records> =
         Resolver(context)
@@ -93,7 +89,6 @@ class OpenPositionRecordsSeriesDefinition(
 class PairedPositionsSeriesDefinition : SeriesDefinition<SeriesSlice.Positions>(
     Series.PairedPositions,
     dependencies = listOf(RECORDS),
-    contextSensitivity = setOf(ContextDimension.FILTER),
 ) {
 
     companion object Dependencies {
