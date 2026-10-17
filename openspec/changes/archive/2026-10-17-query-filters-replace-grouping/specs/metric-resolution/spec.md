@@ -17,6 +17,17 @@ Query filters SHALL support four criteria: fund ids, account ids, category value
 - **WHEN** a query filters on a category and some records carry no category
 - **THEN** the uncategorized records do not contribute to that query's series
 
+### Requirement: Normalized filter node identity
+Node identity SHALL be the series together with the query's normalized filter: semantically equal filters (ordering, duplicates, empty versus absent) SHALL produce the same node identity across all filter criteria, including accounts and categories, so queries with equal filters share every node their closures have in common.
+
+#### Scenario: Normalized filters collide
+- **WHEN** two queries carry filters that are equal up to ordering or empty-versus-absent representation
+- **THEN** their closures share nodes as if the filters were written identically
+
+#### Scenario: Failure in a shared node fails the request
+- **WHEN** a node shared by several queries fails
+- **THEN** the whole resolution is cancelled and the request errors — no query returns partial results
+
 ## MODIFIED Requirements
 
 ### Requirement: Once-per-request resolution of shared dependencies
@@ -59,17 +70,6 @@ The interval, granularity, and target currency SHALL apply uniformly to every no
 #### Scenario: Leaf record queries are filter-scoped and executed once
 - **WHEN** queries with different record needs are resolved together
 - **THEN** each leaf node issues its own repository query scoped to its transaction types and its query's normalized filter, and each such query is executed at most once per request
-
-### Requirement: Normalized filter node identity
-Node identity SHALL be the series together with the query's normalized filter: semantically equal filters (ordering, duplicates, empty versus absent) SHALL produce the same node identity across all filter criteria, including accounts and categories, so queries with equal filters share every node their closures have in common.
-
-#### Scenario: Normalized filters collide
-- **WHEN** two queries carry filters that are equal up to ordering or empty-versus-absent representation
-- **THEN** their closures share nodes as if the filters were written identically
-
-#### Scenario: Failure in a shared node fails the request
-- **WHEN** a node shared by several queries fails
-- **THEN** the whole resolution is cancelled and the request errors — no query returns partial results
 
 ## REMOVED Requirements
 
