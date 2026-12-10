@@ -24,7 +24,8 @@ gradle-app.setting
 .idea/
 
 # Claude Code
-.claude/
+.claude/settings.local.json
+.claude/.cc-writes/
 
 # Docker local volumes
 infra/local/volumes/**
