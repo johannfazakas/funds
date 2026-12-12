@@ -50,27 +50,5 @@ jobs:
           # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
           # or https://code.claude.com/docs/en/cli-reference for available options
           claude_args: |
-            --allowedTools "Bash(openspec:*),Bash(gh pr create:*),Bash(gh issue view:*)"
-            --append-system-prompt "
-            OpenSpec proposals from issues:
-            When you are triggered on a GitHub issue (not a pull request) and the request describes
-            a feature, change or fix to build, turn it into an OpenSpec change proposal instead of implementing it.
-            If the issue only asks a question or asks for something else, just do that instead.
-
-            For a proposal, work non-interactively: never ask questions; make reasonable decisions
-            and record open questions in the proposal and in the PR body.
-
-            Steps:
-            1. Read the issue title, body and the triggering comment.
-            2. Follow the procedure in .claude/skills/openspec-propose/SKILL.md to create the change under
-               openspec/changes/<kebab-case-name>/ with every artifact required for apply, using the openspec CLI.
-               Only write files inside that change directory and do not implement any code.
-            3. Run openspec validate <name> and fix any problems it reports.
-            4. Commit with the message 'docs: openspec proposal for <name>' and push the branch.
-            5. Open the pull request yourself with gh pr create against main instead of only giving a PR link.
-               Title: 'OpenSpec proposal: <name>'.
-               Body: a short summary of the proposal, the open questions, and the line 'Refs #<issue number>'
-               (not Closes, the issue stays open until implemented).
-            6. Finish by updating your issue comment with the PR link.
-            "
-
+            --allowedTools "Bash(openspec:*),Bash(gh pr create:*),Bash(gh pr view:*),Bash(gh issue view:*)"
+            --append-system-prompt-file ${{ github.workspace }}/.github/claude/openspec/workflow.md
