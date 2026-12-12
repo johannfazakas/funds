@@ -1,15 +1,13 @@
-# Proposal
-
 ## Why
 
-There is no automated build or test run. Breakages on `main` or in pull requests are only discovered locally. The repository only has Claude-related workflows (`claude.yml`, `claude-code-review.yml`).
+There is no automated build or test run. Breakages on `main` or in pull requests are only discovered locally. The only workflow in the repository is `claude.yml`.
 
 ## What Changes
 
 - Add a GitHub Actions workflow that builds the project and runs all tests on every push to `main` and on every pull request.
-- Cache Gradle dependencies and wrapper to keep runs fast.
-- Upload test reports as artifacts when the run fails.
-- Cancel superseded runs on the same PR/branch.
+- Set up Java and Gradle with the `gradle/actions/setup-gradle` action, which caches Gradle dependencies between runs, so no hand-written cache configuration is needed.
+- Cancel superseded runs on the same pull request.
+- When tests fail, keep the test reports on the workflow run itself: the Gradle HTML/XML test reports are uploaded with `actions/upload-artifact` and show up as downloadable artifacts at the bottom of the run's summary page (retained for a limited time, 90 days by default). No external storage or service is involved. The failing test names are also visible in the run log.
 
 ## Capabilities
 
@@ -20,6 +18,12 @@ There is no automated build or test run. Breakages on `main` or in pull requests
 
 ## Impact
 
-- New file `.github/workflows/ci.yml` (note: the Claude GitHub App cannot push workflow files, so the file must be added by a maintainer, e.g. copied from the design).
+- New file `.github/workflows/ci.yml`. The Claude GitHub App cannot push files under `.github/workflows`, so a maintainer must add it; the content will be provided in the design.
 - No application code changes.
-- Optional follow-up: configure branch protection to require the CI check.
+
+## Open questions
+
+- Should the Android/web client builds be part of the required check or a separate non-blocking job? (Decided in design.)
+- Should branch protection require the CI check on `main`? (Repository setting, to be done by a maintainer.)
+
+Issue: #2
