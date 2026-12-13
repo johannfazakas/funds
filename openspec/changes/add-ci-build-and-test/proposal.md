@@ -25,9 +25,7 @@ There is no automated build or test run. Breakages on `main` or in pull requests
 ## Decisions
 
 - Android and web client builds are part of the required check (decided by the maintainer).
-- Branch protection on `main` is included in the scope (decided by the maintainer). It is a repository setting, so the maintainer does it manually in GitHub, not in code. Add a branch protection rule or ruleset for `main` that requires the CI status check to pass before merging a pull request. Once the workflow has run once, its job name appears in the list of selectable checks. Optionally also require branches to be up to date before merging. Since this is a personal repository, keep admin bypass enabled so you are never locked out. The design and tasks will list this as a manual maintainer task, to be done after the first CI run.
-
-- Branch protection on `main` requires the CI check to pass before merging. This is a repository setting, not code, so @johannfazakas sets it up in GitHub after the workflow has run once (its job name only appears in the list of selectable checks then):
+- Branch protection on `main` is included in the scope (decided by the maintainer). It requires the CI check to pass before merging. This is a repository setting, not code, so @johannfazakas sets it up manually in GitHub after the first CI run (the job name only appears in the list of selectable checks then). The design and tasks will list it as a manual maintainer task:
   1. Settings → Branches (or Rules → Rulesets), add a rule for `main`.
   2. Enable "Require status checks to pass before merging" and select the CI job.
   3. Optionally enable "Require branches to be up to date before merging".
